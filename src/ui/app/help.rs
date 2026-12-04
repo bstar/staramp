@@ -9,6 +9,7 @@ fn category(group: &str) -> &'static str {
         "library" => "Library",
         "equalizer" => "Equalizer",
         "album" => "Artwork",
+        "apple music" => "Apple Music",
         "visualizer" | "appearance" => "Appearance",
         _ => "Workspace",
     }
@@ -21,6 +22,7 @@ pub fn guide() -> Guide {
             "library" => "Open the library with L (lowercase). Here Space adds the selection and A (lowercase) adds its album; arrows change columns. These keys apply while browsing the library.",
             "tagging" => "Use this in the playlist. Tags select queue rows; they do not edit the audio file's metadata. Removing rows changes the queue and never deletes your music files.",
             "playlist" => "Focus the Playlist with Alt+2. Arrow keys and J/K move the cursor; Enter plays the selected track. Sorting and filtering affect the playlist view.",
+            "apple music" => "Press M to switch between your local collection and Apple Music. In Apple Music the player drives Music.app on your Mac, the album panel shows the catalog artwork, and the playlist panel becomes the Apple Music browser: focus it with Alt+2. While it has focus: / searches; [ and ] or 1-8 change tab (Search, For You, Charts, Recent, Playlists, Albums, Artists, Songs); Enter opens; Right on a song opens its album; Left or Esc goes back; p plays; a adds to your library; A adds to a playlist; S saves the list as a playlist; L, D and U love, dislike and clear a rating. O routes Music.app to the Mac's own output at up to Hi-Res Lossless, or through AirPlay into this player for its EQ and visualizer at 16-bit/44.1 kHz.",
             "visualizer" => "The visualizer belongs to the player panel. W cycles forward, Shift+W cycles backward; + and - change bar width. Playback continues while changing its appearance.",
             _ => "Use this from the main player, outside a text field or modal dialog. Some keys have a different meaning in the focused panel; Alt+1 focuses the player.",
         };

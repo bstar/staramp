@@ -92,6 +92,10 @@ pub enum Action {
     MoveAlbumUp,
     MoveAlbumDown,
     CloseOverlay,
+    /// Local collection, Apple Music, ... in turn.
+    NextSource,
+    /// Bring Apple Music's stream back to this player.
+    CloudRoute,
 }
 
 /// What the mouse does.
@@ -642,6 +646,18 @@ pub const BINDINGS: &[Binding] = &[
         group: "library",
     },
     Binding {
+        action: Action::NextSource,
+        keys: "M",
+        label: "local / Apple Music",
+        group: "apple music",
+    },
+    Binding {
+        action: Action::CloudRoute,
+        keys: "O",
+        label: "reconnect here",
+        group: "apple music",
+    },
+    Binding {
         action: Action::CloseOverlay,
         keys: "esc",
         label: "close what is open",
@@ -877,6 +893,8 @@ pub fn resolve(k: KeyEvent) -> Option<Action> {
         // whole collection after a playlist, a timeline or an artist list,
         // which used to mean quitting and starting again.
         (Char('L'), ..) => Action::LoadLibrary,
+        (Char('M'), ..) => Action::NextSource,
+        (Char('O'), ..) => Action::CloudRoute,
         (Char('+'), ..) | (Char('='), ..) => Action::WidenBars,
         (Char('-'), ..) | (Char('_'), ..) => Action::NarrowBars,
 

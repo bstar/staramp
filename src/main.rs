@@ -2,6 +2,7 @@
 
 mod activity;
 mod audio;
+mod cloud;
 mod config;
 mod cue;
 mod discord;
@@ -382,7 +383,7 @@ fn main() -> Result<()> {
         }
     }
 
-    let _guard = starcore::logging::init(&paths::PATHS, cli.verbose)?;
+    let _guard = init_logging(cli.verbose)?;
 
     #[cfg(feature = "terminal-graphics")]
     if let Some(name) = cli.graphical_server {
@@ -2048,7 +2049,7 @@ fn launch_session_with(
         None
     } else {
         paths::init_private_dirs();
-        Some(starcore::logging::init(&paths::PATHS, cli.verbose)?)
+        Some(init_logging(cli.verbose)?)
     };
     use starcore::terminal_graphics::{
         client::{self, Launch},
@@ -2565,6 +2566,21 @@ fn cmd_shuffle_probe(n: usize) -> Result<()> {
             .join(" ")
     );
     Ok(())
+}
+
+/// starcore's logging, with startunes (the Apple Music side) let through.
+///
+/// starcore's default filter names only the application and itself, so the
+/// Music.app engine's errors were dropped. `STARAMP_LOG` still overrides.
+fn init_logging(verbose: bool) -> Result<impl Sized> {
+    if std::env::var_os("STARAMP_LOG").is_none() {
+        let level = if verbose { "debug" } else { "info" };
+        std::env::set_var(
+            "STARAMP_LOG",
+            format!("staramp={level},starcore={level},startunes={level}"),
+        );
+    }
+    starcore::logging::init(&paths::PATHS, verbose)
 }
 
 #[cfg(test)]

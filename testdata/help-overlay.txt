@@ -2,7 +2,7 @@
                                                                                                     
   ╔═ STAR/AMP / COMMAND GUIDE ═══════════════════════════════════════════════════════════════════╗  
   ║Find: Search commands, shortcuts, gestures…                                                   ║  
-  ║‹ All commands ›   111 results   · Tab changes category                                       ║  
+  ║‹ All commands ›   113 results   · Tab changes category                                       ║  
   ║› Play or pause                                                                space / c / x  ║  
   ║  Stop                                                                                     v  ║  
   ║  Previous track                                                                           z  ║  
@@ -99,7 +99,7 @@ h fg Some(Rgb(73, 186, 200)) bg Some(Rgb(27, 27, 27)) mods BOLD
                                                                                                     
   ╔═ STAR/AMP / COMMAND GUIDE ═══════════════════════════════════════════════════════════════════╗  
   ║Find: Search commands, shortcuts, gestures…                                                   ║  
-  ║‹ All commands ›   111 results   · Tab changes category                                       ║  
+  ║‹ All commands ›   113 results   · Tab changes category                                       ║  
   ║  Play or pause                                                                space / c / x  ║  
   ║  Stop                                                                                     v  ║  
   ║  Previous track                                                                           z  ║  
@@ -196,7 +196,7 @@ h fg Some(Rgb(73, 186, 200)) bg Some(Rgb(27, 27, 27)) mods BOLD
                                                                       
   ╔═ STAR/AMP / COMMAND GUIDE ═════════════════════════════════════╗  
   ║Find: Search commands, shortcuts, gestures…                     ║  
-  ║‹ All commands ›   111 results   · Tab changes category         ║  
+  ║‹ All commands ›   113 results   · Tab changes category         ║  
   ║› Play or pause                                  space / c / x  ║  
   ║  Stop                                                       v  ║  
   ║  Previous track                                             z  ║  
@@ -245,7 +245,7 @@ h fg Some(Rgb(73, 186, 200)) bg Some(Rgb(27, 27, 27)) mods BOLD
                                                                                                     
   ╔═ STAR/AMP / COMMAND GUIDE ═══════════════════════════════════════════════════════════════════╗  
   ║Find: Search commands, shortcuts, gestures…                                                   ║  
-  ║‹ All commands ›   111 results   · Tab changes category                                       ║  
+  ║‹ All commands ›   113 results   · Tab changes category                                       ║  
   ║  player: volume 5%                                                           wheel over VOL  ║  
   ║  player: next visualization                                                  click analyzer  ║  
   ║  player: play or pause                                                          right click  ║  

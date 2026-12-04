@@ -241,6 +241,10 @@ pub struct Ui {
     pub show_equalizer: bool,
     pub show_playlist: bool,
     pub show_scrobbler: bool,
+    /// Where the music comes from: `local` (this collection), `apple-music`,
+    /// or `spotify` (not yet available). Remembered like the panels are: it
+    /// is which view the window shows, never whether a service runs.
+    pub source: String,
 }
 
 /// The ten-band equalizer.
@@ -406,6 +410,7 @@ impl Default for Ui {
             show_equalizer: false,
             show_playlist: true,
             show_scrobbler: false,
+            source: "local".into(),
         }
     }
 }
@@ -725,6 +730,7 @@ mod tests {
             ("ui", "show_album", Bool(true)),
             ("ui", "show_equalizer", Bool(true)),
             ("ui", "show_playlist", Bool(false)),
+            ("ui", "source", Str("apple-music".into())),
             ("vis", "mode", Str("leds".into())),
             ("vis", "bar_width", Int(5)),
             ("vis", "bar_gap", Int(2)),
@@ -770,6 +776,7 @@ mod tests {
         assert_eq!(c.ui.seek_style, "blocks");
         assert_eq!(c.ui.graphics, "kitty");
         assert!(c.ui.show_album && c.ui.show_equalizer && !c.ui.show_playlist);
+        assert_eq!(c.ui.source, "apple-music");
         assert_eq!(c.vis.mode, "leds");
         assert_eq!((c.vis.bar_width, c.vis.bar_gap), (5, 2));
         assert!(!c.fx.enabled);

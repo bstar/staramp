@@ -39,6 +39,8 @@ pub struct PlayerView<'a> {
     pub seek_phase: f32,
     pub seek_style: SeekStyle,
     pub underruns: u64,
+    /// Where the music comes from, shown and switched in the top border.
+    pub source: crate::cloud::Source,
 }
 
 /// The transport button faces.
@@ -320,6 +322,76 @@ pub const BODY_ROWS: u16 = ANALYZER_ROWS + 3 + BUTTON_H;
 /// The whole panel, border included.
 pub const PANEL_ROWS: u16 = BODY_ROWS + 2;
 
+/// The panel's title.
+///
+/// Letter-spaced, with the slash spaced along with the rest: pulling it
+/// tight against its neighbours would make the seam read as a typo in one
+/// word rather than the join between two.
+fn heading(mirroring: bool) -> &'static str {
+    if mirroring {
+        "S T A R / A M P \u{b7} mirror"
+    } else {
+        "S T A R / A M P"
+    }
+}
+
+/// Room kept at the right of the top border for the widest badge,
+/// ` bit-perfect ═`, and a cell of border before it.
+const BADGE_ROOM: u16 = 15;
+
+/// The music-source switch in the top border, just after the title: one
+/// word per source, each a click target. Empty when the border is too
+/// narrow to hold all of it beside the badge -- a switch with a source
+/// missing would be a switch that cannot reach it.
+///
+/// The renderer and the mouse both ask here, so a click lands on the word
+/// drawn under it.
+pub fn source_switch(area: Rect, mirroring: bool) -> Vec<(crate::cloud::Source, Rect)> {
+    use unicode_width::UnicodeWidthStr;
+    // Corner, `═ `, the title, its trailing space, one cell of border.
+    let title = UnicodeWidthStr::width(heading(mirroring)) as u16;
+    let mut x = area.x + 1 + 2 + title + 1 + 1;
+    let limit = area.right().saturating_sub(1 + BADGE_ROOM);
+    let mut out = Vec::new();
+    for source in crate::cloud::Source::ALL {
+        let w = UnicodeWidthStr::width(source.label()) as u16 + 2;
+        if x + w > limit {
+            return Vec::new();
+        }
+        out.push((source, Rect::new(x, area.y, w, 1)));
+        x += w + 1;
+    }
+    out
+}
+
+fn draw_source_switch(
+    area: Rect,
+    buf: &mut Buffer,
+    t: &Theme,
+    current: crate::cloud::Source,
+    mirroring: bool,
+) {
+    for (source, rect) in source_switch(area, mirroring) {
+        let style = if source == current {
+            Style::default()
+                .fg(rgb(t.panel_bg))
+                .bg(rgb(t.accent))
+                .add_modifier(Modifier::BOLD)
+        } else if source.available() {
+            Style::default().fg(rgb(t.header_fg)).bg(rgb(t.panel_bg))
+        } else {
+            Style::default().fg(rgb(t.dim)).bg(rgb(t.panel_bg))
+        };
+        buf.set_stringn(
+            rect.x,
+            rect.y,
+            format!(" {} ", source.label()),
+            rect.width as usize,
+            style,
+        );
+    }
+}
+
 /// Lay the transport row out left to right, exactly as `render_controls` draws
 /// it: each button takes its label's width and is followed by one space, and a
 /// button that would not fit takes no room at all.
@@ -442,11 +514,7 @@ impl<'a> Widget for PlayerView<'a> {
         // Letter-spaced, with the slash spaced along with the rest: pulling it
         // tight against its neighbours would make the seam read as a typo in
         // one word rather than the join between two.
-        let title = if self.mirroring {
-            "S T A R / A M P \u{b7} mirror"
-        } else {
-            "S T A R / A M P"
-        };
+        let title = heading(self.mirroring);
         // Only claim anything once audio is actually flowing. A
         // "bit-perfect" badge that is really just a default is worse than no
         // badge at all.
@@ -482,6 +550,7 @@ impl<'a> Widget for PlayerView<'a> {
                 words: NO_WORDS,
             },
         );
+        draw_source_switch(area, buf, t, self.source, self.mirroring);
         let Some(g) = geometry(area, self.position, self.duration, self.repeat, self.glyphs) else {
             return;
         };
@@ -1072,6 +1141,7 @@ mod tests {
             seek_phase: 0.0,
             seek_style: SeekStyle::default(),
             underruns: 0,
+            source: crate::cloud::Source::Local,
         }
         .render(area, &mut buf);
         (0..area.height)
@@ -1928,6 +1998,7 @@ mod tests {
                 seek_phase: 0.0,
                 seek_style: SeekStyle::default(),
                 underruns: 0,
+                source: crate::cloud::Source::Local,
             }
             .render(area, &mut buf);
 
@@ -2052,6 +2123,7 @@ mod tests {
                 seek_phase: 0.0,
                 seek_style: SeekStyle::default(),
                 underruns: n,
+                source: crate::cloud::Source::Local,
             }
             .render(area, &mut buf);
             let all: String = (0..area.height)
@@ -2061,5 +2133,18 @@ mod tests {
             assert!(all.contains(want), "{n} dropouts drew neither, got {all:?}");
             assert!(!all.contains("xrun"), "the driver's word survived");
         }
+    }
+
+    #[test]
+    fn the_source_switch_follows_the_title_and_spares_the_badge() {
+        let area = Rect::new(0, 0, 120, PANEL_ROWS);
+        let words = source_switch(area, false);
+        assert_eq!(words.len(), crate::cloud::Source::ALL.len());
+        // `╔═ S T A R / A M P ═` is twenty cells.
+        assert_eq!(words[0].1.x, 20);
+        assert!(words.windows(2).all(|w| w[0].1.right() < w[1].1.x));
+        assert!(words.last().unwrap().1.right() <= area.right() - 1 - BADGE_ROOM);
+        // Too narrow for all of it: none, rather than a switch missing a way.
+        assert!(source_switch(Rect::new(0, 0, 50, PANEL_ROWS), false).is_empty());
     }
 }

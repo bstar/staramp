@@ -114,6 +114,12 @@ provide GPU loader libraries to `scripts/run-local.sh` with
 - **Reaches other machines.** Plays a library over a single SSH connection
   with nothing installed on the far side, and reviews a staging inbox before
   new music joins the permanent library.
+- **Plays Apple Music too.** `M` switches the window between the local
+  collection and Apple Music: the playlist becomes a catalog and library
+  browser (search, For You, charts, artists, albums), and the transport drives
+  Music.app on a Mac over SSH at up to 24/192 Hi-Res Lossless. `O` routes it
+  through this player instead, over AirPlay, for the EQ and visualizer.
+  Through [STAR/TUNES](../startunes); Spotify has a place reserved.
 - **Shares one session.** Every open terminal is the same player. MPRIS and a
   control socket for keybinds and status bars.
 

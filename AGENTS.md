@@ -384,3 +384,16 @@ presentation retain their current contracts.
 The current pin aligns the shared engines and public UI candidate. It does not
 complete this application's migration to `ui::application::Host`; retain that
 migration and its behavioral/visual acceptance as separate work.
+
+## Cloud sources (Apple Music)
+
+`src/cloud.rs` is the seam; `src/ui/app/cloud.rs` is its App side. Which
+source is showing (`[ui] source`) is presentation, like a panel: switching
+pauses the player being left, never stops or forgets it. Only the AirPlay
+route (`O`) touches the local queue: it parks it in `Cloud::live` and plays
+the single `startunes:airplay` item, and `leave_live` puts it back. That item
+is not listening history or presence; `tick_player` skips it.
+
+STAR/TUNES is pinned by git tag, as CORE is; take a new tag to pick up
+its changes.
+

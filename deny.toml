@@ -79,8 +79,10 @@ unknown-git = "deny"
 # third consumer to publish it for -- so the dependency is a git tag, and an
 # explicit allowlist is the way to say that without weakening the rule for
 # anything else. Crossterm is pinned to its upstream zero-coordinate parser
-# fix until that fix is released on crates.io.
+# fix until that fix is released on crates.io. startunes, the Apple Music
+# side, is this project's own code too and is pinned by tag the same way.
 allow-git = [
     "https://github.com/bstar/starcore",
+    "https://github.com/bstar/startunes",
     "https://github.com/crossterm-rs/crossterm",
 ]

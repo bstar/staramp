@@ -200,7 +200,9 @@ fn provenance(album: Option<&Album>) -> String {
         Some(a) => match a.source {
             // A fetched cover is cached under a hash, and a hash tells nobody
             // anything; only a name the user could go and look at is worth it.
-            Some(s @ (Source::Remote | Source::Original)) => s.name().to_string(),
+            Some(s @ (Source::Remote | Source::Original | Source::AppleMusic)) => {
+                s.name().to_string()
+            }
             Some(s) => match a.art.as_deref().and_then(file_name) {
                 Some(f) => format!("{} \u{b7} {f}", s.name()),
                 None => s.name().to_string(),

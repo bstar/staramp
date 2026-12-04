@@ -2,6 +2,7 @@
 //! playback owner, state, actions, services and modal key dispatch.
 use super::*;
 use unicode_width::UnicodeWidthStr;
+mod cloud;
 mod eq_profiles;
 mod popup;
 use crate::audio::dsp::apo::{Filter, Width};
@@ -335,7 +336,7 @@ impl Rack<'_> {
             let q = a.player.queue.lock().unwrap();
             (q.repeat(), q.shuffled(), !q.is_empty())
         };
-        PlayerRenderState {
+        let mut state = PlayerRenderState {
             has_items,
             title: item
                 .as_ref()
@@ -368,7 +369,32 @@ impl Rack<'_> {
             bars: a.vis.bars,
             seek_phase: a.look.seek_phase,
         }
-        .clear_empty_idle()
+        .clear_empty_idle();
+        if let Some(shown) = self.app.cloud_shown() {
+            let a = &self.app;
+            let (shuffled, repeat) = a.modes();
+            let live = if a.cloud.live.is_some() {
+                a.playback_tech()
+            } else {
+                String::new()
+            };
+            state.has_items = true;
+            state.title = a.cloud.title();
+            state.subtitle = String::new();
+            state.tech = a.cloud.tech(&live);
+            state.state = shown.state;
+            state.loading = false;
+            state.position = shown.position;
+            state.buffered = 0.0;
+            state.duration = shown.duration;
+            state.volume = shown.volume;
+            state.repeat = repeat;
+            state.shuffled = shuffled;
+            // Only the AirPlay route plays through this player; on the Mac's
+            // own route this player's output says nothing about the sound.
+            state.bit_perfect &= a.cloud.live.is_some();
+        }
+        state
     }
     fn frame(&self, s: &mut Surface, r: R, c: &Colors, radius: u16, inset: bool) {
         if self.skins {
@@ -943,11 +969,20 @@ impl Rack<'_> {
     }
     fn album(&self, w: u16, c: &Colors, font: u16) -> Surface {
         let mut s = self.window(w, LEDGER_HEIGHT, c, "ALBUM", font);
-        let album = self
-            .app
-            .current_uri()
-            .and_then(|u| self.app.art.as_ref()?.album_for(&u));
-        let item = self.app.player.current_item();
+        let cloud = self.app.cloud.heard();
+        let album = if cloud {
+            self.app.cloud.album()
+        } else {
+            self.app
+                .current_uri()
+                .and_then(|u| self.app.art.as_ref()?.album_for(&u))
+        };
+        let item = if cloud {
+            None
+        } else {
+            self.app.player.current_item()
+        };
+        let cloud_lines = cloud.then(|| self.app.cloud_album_lines());
         let artwork = R::new(16, ALBUM_COVER_Y, ALBUM_COVER, ALBUM_COVER);
         if album.as_ref().is_none_or(|a| a.image.is_none()) {
             if self.skins {
@@ -975,10 +1010,12 @@ impl Rack<'_> {
         let title = detail
             .and_then(|d| d.album.clone())
             .or_else(|| item.as_ref().and_then(|i| i.album.clone()))
+            .or_else(|| cloud_lines.as_ref().map(|l| l.0.clone()))
             .unwrap_or_else(|| "No album metadata".into());
         let artist = detail
             .and_then(|d| d.artist.clone())
             .or_else(|| item.as_ref().and_then(|i| i.artist.clone()))
+            .or_else(|| cloud_lines.as_ref().map(|l| l.1.clone()))
             .unwrap_or_default();
         classic::label(
             &mut s,
@@ -1006,7 +1043,9 @@ impl Rack<'_> {
                 false,
             );
         }
-        let format = if self
+        let format = if cloud {
+            self.app.cloud.tech("")
+        } else if self
             .app
             .player
             .state
@@ -1878,11 +1917,15 @@ impl Rack<'_> {
             }
             return;
         }
+        if self.cloud_action(name) {
+            return;
+        }
         let a = &mut self.app;
         match name {
             "previous" => a.handle(Action::Prev),
             "next" => a.handle(Action::Next),
             "play" => a.play_pause(),
+            "pause" if a.cloud.active() => a.play_pause(),
             "pause" => a.pause(),
             "stop" => a.handle(Action::Stop),
             "visualizer" => a.handle(Action::ToggleVisualizer),
@@ -1891,10 +1934,8 @@ impl Rack<'_> {
                     let fraction =
                         f64::from(x.saturating_sub(h.rect.x)) / f64::from(h.rect.width.max(1));
                     if name == "seek" {
-                        a.seek_by(
-                            fraction * a.player.state.duration_secs()
-                                - a.player.state.position_secs(),
-                        );
+                        let (position, duration, _) = a.clock();
+                        a.seek_by(fraction * duration - position);
                     } else {
                         a.set_volume(fraction as f32);
                     }
@@ -2361,6 +2402,7 @@ impl Controller for Rack<'_> {
             rect: R::new(w - 118, 7, 78, 24),
             action: "settings:player".into(),
         });
+        self.source_switch(&mut surface, w, &c);
         native::close_button(
             &mut surface,
             R::new(w - 40, 7, 30, 24),
@@ -2422,7 +2464,11 @@ impl Controller for Rack<'_> {
             // Fill the remaining rack space above the status footer. Use the
             // unscrolled position so scrolling never changes the module size.
             let playlist_height = (i32::from(content_bottom) - 8 - y).max(260) as u16;
-            let s = self.playlist(w, playlist_height, &c, font);
+            let s = if self.app.cloud.active() {
+                self.cloud_browser(w, playlist_height, &c, font)
+            } else {
+                self.playlist(w, playlist_height, &c, font)
+            };
             let s = self.fold_module(s, "playlist", &c);
             let hh = s.height;
             self.modules.push((Focus::Playlist, y, hh));
@@ -3128,6 +3174,8 @@ impl Controller for Rack<'_> {
                                         hit.action
                                             .strip_prefix("playlist:")
                                             .is_some_and(|row| row.parse::<usize>().is_ok())
+                                            || hit.action.starts_with("source:")
+                                            || hit.action.starts_with("am-")
                                             || matches!(
                                                 hit.action.as_str(),
                                                 "previous"
@@ -3188,6 +3236,9 @@ impl Controller for Rack<'_> {
                         .as_ref()
                         .and_then(|s| s.hit(px as u16, py as u16))
                         .map(|h| h.action.clone());
+                    if self.cloud_scroll(target.as_deref(), action == "scroll_up") {
+                        return;
+                    }
                     if target
                         .as_deref()
                         .is_some_and(|a| a.starts_with("playlist:"))
@@ -4218,10 +4269,12 @@ impl App {
                 for row in [7, 15, 30] {
                     assert_eq!(
                         image.get_pixel(
-                            u32::from(hit.rect.x) - inset + 250 * scale,
+                            u32::from(hit.rect.x) - inset + 415 * scale,
                             u32::from(hit.rect.y) - inset + row * scale
                         ),
-                        image.get_pixel(250 * scale, row * scale),
+                        // Past the player's source switch and before the
+                        // album's header links: plain title strip throughout.
+                        image.get_pixel(415 * scale, row * scale),
                         "{action} header differs from Player/EQ at row {row}, density {scale}"
                     );
                 }

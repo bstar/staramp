@@ -35,6 +35,8 @@ pub enum Source {
     /// Fetched for the record the *song* originally came from, when the album
     /// itself could not be placed.
     Original,
+    /// The Apple Music catalog's own artwork for what Music.app is playing.
+    AppleMusic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,6 +53,7 @@ impl Source {
             Source::Subdir => "subfolder",
             Source::Remote => "cover art archive",
             Source::Original => "original release",
+            Source::AppleMusic => "apple music",
         }
     }
 }

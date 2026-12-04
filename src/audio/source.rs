@@ -102,6 +102,13 @@ fn stanza_of(sheet: &crate::cue::model::CueSheet, ordinal: u32) -> Option<usize>
 /// the URI is used as-is, which is what the CLI passes.
 pub fn open(vfs: &Vfs, index: Option<&Db>, uri: &TrackUri) -> Result<OpenedTrack> {
     match uri {
+        // Apple Music's AirPlay route: a live stream, not a file.
+        TrackUri::File { rel_path } if crate::cloud::live::is_live(rel_path) => Ok(OpenedTrack {
+            decoder: crate::cloud::live::decoder()?,
+            virtual_track: None,
+            backing_path: PathBuf::from(rel_path),
+            album: None,
+        }),
         TrackUri::File { rel_path } => {
             let media = vfs.media(rel_path)?;
             // A stale file-manager listing can point at a path replaced by a

@@ -340,6 +340,7 @@ fn source_buffer(width: u16, palette: &Palette, player: &PlayerRenderState) -> B
         seek_phase: player.seek_phase,
         seek_style: player.seek_style,
         underruns: player.underruns,
+        source: crate::cloud::Source::Local,
     }
     .render(outer, &mut buffer);
     buffer

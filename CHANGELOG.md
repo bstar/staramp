@@ -5,6 +5,30 @@ and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Added
+
+- Apple Music, through [STAR/TUNES](https://github.com/bstar/startunes). `M`
+  switches the window between the local collection and Apple Music: the
+  playlist becomes a catalog and library browser (search, For You, charts,
+  artists, albums) and the transport drives Music.app on a Mac over SSH, at up
+  to 24/192 Hi-Res Lossless. `O` routes it through this player over AirPlay,
+  for the EQ and visualizer. Switching source pauses the player being left;
+  it never stops or forgets it.
+
+### Changed
+
+- STAR/CORE 0.25.4.
+- The README shows the graphical player and points Arch and Omarchy users at
+  the [star] repository and the widget.
+
+### Security
+
+- STAR/TUNES 0.1.1 signs the Apple Music developer token with p256 0.14 on
+  crypto-bigint 0.7.11, for RUSTSEC-2026-0387. pin-project-lite 0.2.17 was
+  yanked and is now 0.2.19.
+
 ## [0.1.2] - 2026-11-24
 
 ### Framework
@@ -253,7 +277,8 @@ First release.
   PKGBUILD, an AppImage carrying its own ffmpeg, and a portable tarball built
   against glibc 2.31.
 
-[Unreleased]: https://github.com/bstar/staramp/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/bstar/staramp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/bstar/staramp/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/bstar/staramp/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/bstar/staramp/releases/tag/v0.1.1
 [0.1.0]: https://github.com/bstar/staramp/releases/tag/v0.1.0

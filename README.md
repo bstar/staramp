@@ -119,7 +119,8 @@ provide GPU loader libraries to `scripts/run-local.sh` with
   browser (search, For You, charts, artists, albums), and the transport drives
   Music.app on a Mac over SSH at up to 24/192 Hi-Res Lossless. `O` routes it
   through this player instead, over AirPlay, for the EQ and visualizer.
-  Through [STAR/TUNES](../startunes); Spotify has a place reserved.
+  Through [STAR/TUNES](../startunes). The source switch appears once
+  `startunes setup` has been run.
 - **Shares one session.** Every open terminal is the same player. MPRIS and a
   control socket for keybinds and status bars.
 

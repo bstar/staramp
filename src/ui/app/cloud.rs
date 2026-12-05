@@ -502,7 +502,7 @@ impl App {
     /// Only one of the two players makes sound at a time: the one being
     /// left is paused, not stopped, so coming back finds it where it was.
     pub(super) fn next_source(&mut self) {
-        self.set_source(self.cloud.source.next());
+        self.set_source(self.cloud.next());
     }
 
     /// Show `to`: the player header's switch, and `M`.
@@ -511,11 +511,8 @@ impl App {
         if from == to {
             return;
         }
-        if !to.available() {
-            return self.note(format!(
-                "{} is not available yet",
-                to.label().to_lowercase()
-            ));
+        if !self.cloud.offers(to) {
+            return self.note(format!("{} is not set up", to.label().to_lowercase()));
         }
         if from == Source::AppleMusic {
             self.leave_live(false);

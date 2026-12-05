@@ -6718,9 +6718,10 @@ impl App {
             return self.library_mouse(m, r.area);
         }
         if m.kind == MouseEventKind::Down(MouseButton::Left) {
-            if let Some((source, _)) = player::source_switch(r.player, self.is_mirror())
-                .into_iter()
-                .find(|(_, rect)| hit(*rect, m.column, m.row))
+            if let Some((source, _)) =
+                player::source_switch(r.player, self.is_mirror(), self.cloud.switchable())
+                    .into_iter()
+                    .find(|(_, rect)| hit(*rect, m.column, m.row))
             {
                 return self.set_source(source);
             }
@@ -8605,6 +8606,7 @@ impl App {
             },
             underruns: dropouts,
             source: self.cloud.source,
+            sources: self.cloud.switchable(),
         }
         .render(area, buf);
 

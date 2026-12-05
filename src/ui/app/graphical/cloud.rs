@@ -14,20 +14,25 @@ const TAB_ADVANCE: u16 = 7;
 const SWITCH_ADVANCE: u16 = 7;
 
 impl Rack<'_> {
-    /// LOCAL · APPLE MUSIC · SPOTIFY, after the player's title. The active
-    /// source sits on an accent plate; one this build cannot play is dimmed.
+    /// LOCAL · APPLE MUSIC · ..., after the player's title: the sources set
+    /// up on this machine, or nothing when the local collection is the only
+    /// one. The active source sits on an accent plate.
     pub(super) fn source_switch(&self, s: &mut Surface, w: u16, c: &Colors) {
         // Past the "S T A R / A M P" title, and clear of the bit-perfect
         // badge and settings on the right.
         let mut x = 176u16;
-        let total: u16 = Source::ALL
+        let sources = self.app.cloud.switchable();
+        if sources.is_empty() {
+            return;
+        }
+        let total: u16 = sources
             .iter()
             .map(|src| src.label().len() as u16 * SWITCH_ADVANCE + 24)
             .sum();
         if x + total > w.saturating_sub(230) {
             return;
         }
-        for source in Source::ALL {
+        for &source in sources {
             let text = source.label();
             let width = text.len() as u16 * SWITCH_ADVANCE;
             let plate = R::new(x - 8, 9, width + 16, 20);
@@ -43,13 +48,7 @@ impl Rack<'_> {
                 s,
                 R::new(x, 7, width + 4, 24),
                 text,
-                if active {
-                    &c.inset
-                } else if source.available() {
-                    &c.ink
-                } else {
-                    &c.dim
-                },
+                if active { &c.inset } else { &c.ink },
                 10,
                 active,
             );

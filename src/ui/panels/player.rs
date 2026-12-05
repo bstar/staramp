@@ -41,6 +41,8 @@ pub struct PlayerView<'a> {
     pub underruns: u64,
     /// Where the music comes from, shown and switched in the top border.
     pub source: crate::cloud::Source,
+    /// The sources the switch offers; empty draws no switch.
+    pub sources: &'a [crate::cloud::Source],
 }
 
 /// The transport button faces.
@@ -340,20 +342,24 @@ fn heading(mirroring: bool) -> &'static str {
 const BADGE_ROOM: u16 = 15;
 
 /// The music-source switch in the top border, just after the title: one
-/// word per source, each a click target. Empty when the border is too
+/// word per source set up on this machine, each a click target. Empty when the border is too
 /// narrow to hold all of it beside the badge -- a switch with a source
 /// missing would be a switch that cannot reach it.
 ///
 /// The renderer and the mouse both ask here, so a click lands on the word
 /// drawn under it.
-pub fn source_switch(area: Rect, mirroring: bool) -> Vec<(crate::cloud::Source, Rect)> {
+pub fn source_switch(
+    area: Rect,
+    mirroring: bool,
+    sources: &[crate::cloud::Source],
+) -> Vec<(crate::cloud::Source, Rect)> {
     use unicode_width::UnicodeWidthStr;
     // Corner, `═ `, the title, its trailing space, one cell of border.
     let title = UnicodeWidthStr::width(heading(mirroring)) as u16;
     let mut x = area.x + 1 + 2 + title + 1 + 1;
     let limit = area.right().saturating_sub(1 + BADGE_ROOM);
     let mut out = Vec::new();
-    for source in crate::cloud::Source::ALL {
+    for &source in sources {
         let w = UnicodeWidthStr::width(source.label()) as u16 + 2;
         if x + w > limit {
             return Vec::new();
@@ -369,18 +375,17 @@ fn draw_source_switch(
     buf: &mut Buffer,
     t: &Theme,
     current: crate::cloud::Source,
+    sources: &[crate::cloud::Source],
     mirroring: bool,
 ) {
-    for (source, rect) in source_switch(area, mirroring) {
+    for (source, rect) in source_switch(area, mirroring, sources) {
         let style = if source == current {
             Style::default()
                 .fg(rgb(t.panel_bg))
                 .bg(rgb(t.accent))
                 .add_modifier(Modifier::BOLD)
-        } else if source.available() {
-            Style::default().fg(rgb(t.header_fg)).bg(rgb(t.panel_bg))
         } else {
-            Style::default().fg(rgb(t.dim)).bg(rgb(t.panel_bg))
+            Style::default().fg(rgb(t.header_fg)).bg(rgb(t.panel_bg))
         };
         buf.set_stringn(
             rect.x,
@@ -550,7 +555,7 @@ impl<'a> Widget for PlayerView<'a> {
                 words: NO_WORDS,
             },
         );
-        draw_source_switch(area, buf, t, self.source, self.mirroring);
+        draw_source_switch(area, buf, t, self.source, self.sources, self.mirroring);
         let Some(g) = geometry(area, self.position, self.duration, self.repeat, self.glyphs) else {
             return;
         };
@@ -1142,6 +1147,7 @@ mod tests {
             seek_style: SeekStyle::default(),
             underruns: 0,
             source: crate::cloud::Source::Local,
+            sources: &[],
         }
         .render(area, &mut buf);
         (0..area.height)
@@ -1999,6 +2005,7 @@ mod tests {
                 seek_style: SeekStyle::default(),
                 underruns: 0,
                 source: crate::cloud::Source::Local,
+                sources: &[],
             }
             .render(area, &mut buf);
 
@@ -2124,6 +2131,7 @@ mod tests {
                 seek_style: SeekStyle::default(),
                 underruns: n,
                 source: crate::cloud::Source::Local,
+                sources: &[],
             }
             .render(area, &mut buf);
             let all: String = (0..area.height)
@@ -2138,13 +2146,16 @@ mod tests {
     #[test]
     fn the_source_switch_follows_the_title_and_spares_the_badge() {
         let area = Rect::new(0, 0, 120, PANEL_ROWS);
-        let words = source_switch(area, false);
-        assert_eq!(words.len(), crate::cloud::Source::ALL.len());
+        let all = crate::cloud::Source::ALL;
+        let words = source_switch(area, false, &all);
+        assert_eq!(words.len(), all.len());
         // `╔═ S T A R / A M P ═` is twenty cells.
         assert_eq!(words[0].1.x, 20);
         assert!(words.windows(2).all(|w| w[0].1.right() < w[1].1.x));
         assert!(words.last().unwrap().1.right() <= area.right() - 1 - BADGE_ROOM);
         // Too narrow for all of it: none, rather than a switch missing a way.
-        assert!(source_switch(Rect::new(0, 0, 50, PANEL_ROWS), false).is_empty());
+        assert!(source_switch(Rect::new(0, 0, 50, PANEL_ROWS), false, &all).is_empty());
+        // Nothing set up but the local collection: no switch at all.
+        assert!(source_switch(area, false, &[]).is_empty());
     }
 }

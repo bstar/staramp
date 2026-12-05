@@ -75,20 +75,26 @@ impl Source {
         }
     }
 
-    /// Whether this build can play from it. Spotify has a place in the cycle
-    /// so the shape of the feature is visible, and nothing behind it yet.
-    pub fn available(self) -> bool {
-        self != Source::Spotify
+    /// Whether it is set up on this machine, so it can be offered. The local
+    /// collection always is. Apple Music is once STAR/TUNES knows a Mac or
+    /// holds MusicKit credentials (`startunes setup`). Spotify has nothing
+    /// behind it yet, so it never is.
+    pub fn configured(self) -> bool {
+        match self {
+            Source::Local => true,
+            Source::AppleMusic => apple_music_configured(),
+            Source::Spotify => false,
+        }
     }
+}
 
-    /// The next source `M` moves to, skipping those that cannot play.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        (1..=Self::ALL.len())
-            .map(|d| Self::ALL[(i + d) % Self::ALL.len()])
-            .find(|s| s.available())
-            .unwrap_or(Source::Local)
-    }
+/// Whether STAR/TUNES has been set up: a Mac to drive, or MusicKit
+/// credentials. Neither file existing is the usual case and means no.
+fn apple_music_configured() -> bool {
+    let host = startunes::Config::load().is_ok_and(|c| !c.engine.host.trim().is_empty());
+    let creds = startunes::Credentials::load()
+        .is_ok_and(|c| c.has_developer_key() || !c.music_user_token.is_empty());
+    host || creds
 }
 
 /// Artwork decoded off the frame thread: the `now` key, the image pointer
@@ -102,6 +108,9 @@ const THUMB_MAX: u32 = 512;
 #[derive(Default)]
 pub struct Cloud {
     pub source: Source,
+    /// The sources set up on this machine, in [`Source::ALL`] order: what the
+    /// switch shows and `M` cycles through. Worked out once, at start.
+    offered: Vec<Source>,
     /// Created the first time Apple Music is shown, and kept: its SSH helper
     /// and the browser's place survive a trip back to the local collection.
     tunes: Option<Tunes>,
@@ -122,14 +131,54 @@ pub struct Cloud {
 
 impl Cloud {
     pub fn new(source: Source) -> Self {
+        Self::offering(
+            source,
+            Source::ALL.into_iter().filter(|s| s.configured()).collect(),
+        )
+    }
+
+    /// Start on `source` if it is among `offered`, else the local collection.
+    pub fn offering(source: Source, mut offered: Vec<Source>) -> Self {
+        if !offered.contains(&Source::Local) {
+            offered.insert(0, Source::Local);
+        }
         Self {
-            source: if source.available() {
+            source: if offered.contains(&source) {
                 source
             } else {
                 Source::Local
             },
+            offered,
             ..Self::default()
         }
+    }
+
+    /// The sources the switch shows. Empty when the local collection is the
+    /// only one: a switch with one position is not a switch.
+    pub fn switchable(&self) -> &[Source] {
+        if self.offered.len() > 1 {
+            &self.offered
+        } else {
+            &[]
+        }
+    }
+
+    /// Whether `source` is set up here and can be switched to.
+    pub fn offers(&self, source: Source) -> bool {
+        source == Source::Local || self.offered.contains(&source)
+    }
+
+    /// The source `M` moves to: the next one offered, in turn.
+    pub fn next(&self) -> Source {
+        let i = self
+            .offered
+            .iter()
+            .position(|s| *s == self.source)
+            .unwrap_or(0);
+        self.offered
+            .get((i + 1) % self.offered.len().max(1))
+            .copied()
+            .unwrap_or(Source::Local)
     }
 
     /// Whether a cloud source is filling the window.
@@ -843,15 +892,35 @@ mod tests {
     }
 
     #[test]
-    fn cycling_skips_what_cannot_play() {
-        assert_eq!(Source::Local.next(), Source::AppleMusic);
-        assert_eq!(Source::AppleMusic.next(), Source::Local);
-        assert_eq!(Source::Spotify.next(), Source::Local);
+    fn cycling_visits_only_what_is_offered() {
+        let both = || vec![Source::Local, Source::AppleMusic];
+        let mut c = Cloud::offering(Source::Local, both());
+        assert_eq!(c.next(), Source::AppleMusic);
+        c.source = Source::AppleMusic;
+        assert_eq!(c.next(), Source::Local);
+        assert_eq!(Cloud::offering(Source::Local, vec![]).next(), Source::Local);
     }
 
     #[test]
-    fn a_source_that_cannot_play_starts_local() {
-        assert_eq!(Cloud::new(Source::Spotify).source, Source::Local);
-        assert!(Cloud::new(Source::AppleMusic).active());
+    fn a_source_not_offered_starts_local() {
+        assert_eq!(
+            Cloud::offering(Source::Spotify, vec![]).source,
+            Source::Local
+        );
+        assert_eq!(
+            Cloud::offering(Source::AppleMusic, vec![]).source,
+            Source::Local
+        );
+        assert!(Cloud::offering(Source::AppleMusic, vec![Source::AppleMusic]).active());
+    }
+
+    #[test]
+    fn the_switch_hides_when_local_is_all_there_is() {
+        assert!(Cloud::offering(Source::Local, vec![])
+            .switchable()
+            .is_empty());
+        let c = Cloud::offering(Source::Local, vec![Source::AppleMusic]);
+        assert_eq!(c.switchable(), [Source::Local, Source::AppleMusic]);
+        assert!(!c.offers(Source::Spotify));
     }
 }

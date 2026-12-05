@@ -341,6 +341,7 @@ fn source_buffer(width: u16, palette: &Palette, player: &PlayerRenderState) -> B
         seek_style: player.seek_style,
         underruns: player.underruns,
         source: crate::cloud::Source::Local,
+        sources: &[],
     }
     .render(outer, &mut buffer);
     buffer

@@ -2294,6 +2294,18 @@ impl Controller for Rack<'_> {
         let font = 12;
         if self.app.over.library.is_some() || self.app.over.files.is_some() {
             self.app.draw(area, &mut buffer);
+            // The form paints the window's own panel colour. Cells on the
+            // terminal theme's plain backgrounds are that panel, not a fill:
+            // where the two differ (kanagawa's chrome is its header colour)
+            // every row would otherwise sit on a strip of the wrong colour.
+            // Selections and other highlights keep their backgrounds.
+            let t = &self.app.look.theme;
+            let plain = [rgb(t.bg), rgb(t.panel_bg)];
+            for cell in buffer.content.iter_mut() {
+                if plain.contains(&cell.bg) {
+                    cell.bg = starcore::ratatui::style::Color::Reset;
+                }
+            }
             let surface = classic::form(
                 &buffer,
                 v.width as u16,
@@ -5736,6 +5748,47 @@ impl App {
                     directory.path().join(format!("profile-{i:02}.txt")),
                     "Preamp: 0 dB\n",
                 )?;
+            }
+            // Cell-backed dialogs take the window's background, not the
+            // terminal theme's: kanagawa's chrome is its header colour, and
+            // its rows used to sit on strips of its plain background.
+            {
+                let previous_theme = rack.app.look.theme.clone();
+                let previous_colors = rack.reference_colors;
+                rack.app.look.theme = crate::theme::builtin::load("kanagawa").unwrap();
+                rack.reference_colors = false;
+                rack.cells = false;
+                rack.app.over.files = Some(files::Browser::new(
+                    Purpose::ImportEq,
+                    directory.path().into(),
+                ));
+                let viewport = Viewport {
+                    width: 800,
+                    height: 600,
+                    columns: 100,
+                    rows: 30,
+                    generation: 0,
+                };
+                let scene = rack.scene(viewport);
+                let bg = rack.app.look.theme.bg;
+                let plain = format!("#{:02x}{:02x}{:02x}", bg.r, bg.g, bg.b);
+                let window = crate::embed::skin::colors(&rack.palette()).panel;
+                anyhow::ensure!(plain != window, "kanagawa's chrome is its header");
+                let Some(Component::Surface { surface, .. }) = scene.components.last() else {
+                    anyhow::bail!("the file browser is drawn as one surface");
+                };
+                starcore::terminal_graphics::renderer::render_reference(&scene)?
+                    .save(output.join("files-kanagawa.png"))?;
+                anyhow::ensure!(
+                    !surface
+                        .nodes
+                        .iter()
+                        .any(|n| matches!(n, Primitive::Fill { color, .. } if *color == plain)),
+                    "file rows are filled with the terminal background"
+                );
+                rack.app.over.files = None;
+                rack.app.look.theme = previous_theme;
+                rack.reference_colors = previous_colors;
             }
             for (width, height, cells) in [(800, 600, false), (1600, 1200, false), (800, 600, true)]
             {

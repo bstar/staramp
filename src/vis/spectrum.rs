@@ -152,6 +152,17 @@ pub struct Spectrum {
     /// Shifts the whole window, for material quieter or louder than the range
     /// assumes.
     gain_db: f32,
+    /// How far the window has ridden up above `CEIL_DB` for material louder
+    /// than the calibration, in dB; never negative.
+    ///
+    /// The ceiling is calibrated so a -9 dBFS master just fills the panel,
+    /// and that is right for most of a library -- but a modern loud master
+    /// sits several dB hotter and pinned every band to the top, which reads
+    /// as a flat line with nothing to learn from it. So when the loudest band
+    /// goes over, the window follows it up (quickly) and comes back down
+    /// (slowly) as the music lets up; at or below the calibration it is zero
+    /// and nothing changes.
+    headroom_db: f32,
     /// What the last transform said, before smoothing.
     raw: Vec<f32>,
     /// Scratch for the neighbour blur, kept so the display path allocates
@@ -192,6 +203,7 @@ impl Spectrum {
             motion,
             smoothing: 0.5,
             gain_db: 0.0,
+            headroom_db: 0.0,
             raw: vec![0.0; bands],
             blur: vec![0.0; bands],
             level: vec![0.0; bands],
@@ -239,6 +251,7 @@ impl Spectrum {
 
         if n == 0 || loud < SILENCE {
             self.raw.fill(0.0);
+            self.ride(0.0, dt);
             self.follow(dt);
             return;
         }
@@ -263,6 +276,7 @@ impl Spectrum {
         // Power per bin, normalised so a full-scale sine reads 0 dBFS.
         let norm = 2.0 / self.window_sum;
         let gain = self.gain_db;
+        let mut loudest = f32::NEG_INFINITY;
         for (i, band) in self.bands.iter().enumerate() {
             let mut power = 0.0f32;
             for c in &self.scratch[band.lo..band.hi] {
@@ -275,7 +289,13 @@ impl Spectrum {
             let width = (band.hi - band.lo).max(1) as f32;
             let mean = power / width;
             let db = 10.0 * (mean * band.weight).max(1e-20).log10() + gain;
-            self.raw[i] = ((db - FLOOR_DB) / (CEIL_DB - FLOOR_DB)).clamp(0.0, 1.0);
+            loudest = loudest.max(db);
+            self.raw[i] = db;
+        }
+        self.ride(loudest - CEIL_DB, dt);
+        let floor = FLOOR_DB + self.headroom_db;
+        for raw in &mut self.raw {
+            *raw = ((*raw - floor) / RANGE_DB).clamp(0.0, 1.0);
         }
 
         self.spread();
@@ -296,6 +316,16 @@ impl Spectrum {
             // Normalised so a flat spectrum stays flat.
             *out = (self.blur[i] + k * (l + r)) / (1.0 + 2.0 * k);
         }
+    }
+
+    /// Move the headroom toward `over` dB: up in about a fifth of a second,
+    /// so a loud passage is ranged before it has spent long pinned, and down
+    /// over a few seconds, so the scale does not pump with every kick drum.
+    fn ride(&mut self, over: f32, dt: f32) {
+        let target = over.clamp(0.0, 30.0);
+        let tau = if target > self.headroom_db { 0.2 } else { 3.0 };
+        let k = 1.0 - (-dt.clamp(0.0, 0.25) / tau).exp();
+        self.headroom_db += (target - self.headroom_db) * k;
     }
 
     /// One envelope-follower step per band.
@@ -487,6 +517,29 @@ mod tests {
             let mean = s.bands().iter().sum::<f32>() / s.bands().len() as f32;
             println!("  pink {name:10}  peak band {max:.2}  mean {mean:.2}");
         }
+    }
+
+    /// A master hotter than the calibration is ranged rather than pinned: the
+    /// tallest band still reaches the top, but the rest keep their shape.
+    #[test]
+    fn a_hot_master_is_ranged_not_pinned() {
+        let mut s = Spectrum::new(2048, 20, 44_100.0);
+        let hot = pink(0.7, 2048); // about -3 dBFS RMS
+        for _ in 0..600 {
+            s.analyze(&hot, 1.0 / 60.0);
+        }
+        let bands = s.bands();
+        let max = bands.iter().cloned().fold(0.0f32, f32::max);
+        let pinned = bands.iter().filter(|&&b| b > 0.97).count();
+        assert!(max > 0.9, "the tallest band only reaches {max:.2}");
+        assert!(pinned <= 3, "{pinned} of 20 bands pinned: {bands:.2?}");
+
+        // And the window comes back down for quieter material.
+        let quiet = pink(0.1, 2048);
+        for _ in 0..1200 {
+            s.analyze(&quiet, 1.0 / 60.0);
+        }
+        assert!(s.headroom_db < 0.5, "still {:.1} dB up", s.headroom_db);
     }
 
     #[test]

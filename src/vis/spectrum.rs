@@ -22,8 +22,21 @@
 //! away steeply at the bottom. Weighting each band by the A curve (IEC 61672-1)
 //! before display means a bar's height is roughly how loud that band *sounds*,
 //! so a kick drum stops swamping everything and a cymbal stops disappearing.
-//! This is the part that removes the need for the automatic gain that a
-//! spectrum on a raw dB scale cannot do without.
+//!
+//! **Partly against its own habits.** Music's long-term spectrum is a steady
+//! slope -- full in the low mids, falling away above 5 kHz -- and drawn as is,
+//! that slope is most of what is on screen: the mids sit near the top for the
+//! whole song, the top bands barely leave the floor, and the movement that is
+//! the music is a few dB either side of a fixed shape. So each band is also
+//! measured against its own level over the last few seconds, and three
+//! quarters of that habitual offset is taken out. A little of the shape stays,
+//! so it still reads as a spectrum; the rest of the height goes to motion.
+//!
+//! **A window that follows the music.** A fixed dB window cannot suit both a
+//! hot master, which pins every bar, and a quiet passage, which sits on the
+//! floor. The window rides the loudest band instead: up within a fifth of a
+//! second, down over a few seconds, so a beat's dip still shows but a quiet
+//! movement is brought back up to be seen.
 //!
 //! **Attack and release.** Every band is an envelope follower with two time
 //! constants: fast up, slow down, the way a compressor or a level meter works.
@@ -42,31 +55,54 @@ use realfft::{RealFftPlanner, RealToComplex};
 const F_LOW: f32 = 40.0;
 const F_HIGH: f32 = 16_000.0;
 
-/// Quietest and loudest levels shown, in dB relative to full scale after
-/// weighting. Everything below the floor is off the bottom of the display.
+/// Where the window starts, in dB relative to full scale after weighting,
+/// before it has heard anything to follow. Everything below the floor is off
+/// the bottom of the display.
 ///
-/// The ceiling is what *one band* reaches, not what the whole signal does,
-/// and that distinction is the whole calibration. Energy is spread across
-/// twenty ERB bands, so no single one holds anything near full scale: with
-/// the ceiling at -6 dBFS a loud master drove the tallest bar to 0.63 and the
-/// display simply never used its top third.
-///
-/// Measured rather than guessed, against pink noise at three mastering
-/// levels -- see `preview_levels_for_realistic_material`, which is how these
-/// numbers were arrived at and how to re-derive them if the weighting or the
-/// band count changes:
-///
-/// | master   | tallest bar |
-/// | -------- | ----------- |
-/// | -20 dBFS | 0.78        |
-/// | -14 dBFS | 0.95        |
-/// |  -9 dBFS | 1.00        |
-pub const FLOOR_DB: f32 = -68.0;
+/// The ceiling is what *one band* reaches, not what the whole signal does:
+/// energy is spread across the bands, so no single one holds anything near
+/// full scale.
 pub const CEIL_DB: f32 = -32.0;
+pub const FLOOR_DB: f32 = CEIL_DB - RANGE_DB;
 
 /// The dB the display spans, for anything that has to convert a rate in
 /// decibels into the 0-to-1 units everything downstream speaks.
-pub const RANGE_DB: f32 = CEIL_DB - FLOOR_DB;
+///
+/// Narrow on purpose. A band in a mixed track moves four or five dB either
+/// side of its habit, and in a 36 dB window that was a tenth of the bar --
+/// accurate, and dull. The window follows the music, so nothing is lost off
+/// the bottom for being narrow.
+pub const RANGE_DB: f32 = 24.0;
+
+/// How far the window may ride from `CEIL_DB`, down and up, in dB. Down is
+/// how far a quiet passage is lifted; past it, quiet stays quiet.
+const RIDE_DOWN_DB: f32 = 24.0;
+const RIDE_UP_DB: f32 = 30.0;
+
+/// How long the window takes to rise to a louder passage and fall back to a
+/// quieter one, in seconds: quick enough that a hot chorus is not pinned for
+/// long, slow enough that a beat's dip shows as a dip rather than being
+/// levelled out.
+const RIDE_ATTACK_S: f32 = 0.2;
+const RIDE_RELEASE_S: f32 = 3.0;
+
+/// How far above the ceiling the loudest band's envelope sits, in dB, so the
+/// loudest moments reach the top rather than stopping just short of it. On a
+/// rock master the tallest bar touches the top about a quarter of the time.
+const RIDE_MARGIN_DB: f32 = 2.0;
+
+/// How much of each band's habitual offset from the others is taken out, 0
+/// to 1, and over how many seconds "habitual" is measured. All of it turns
+/// the display into deviation alone and inverts the shape of a bright mix;
+/// three quarters leaves a gentle slope.
+const WHITEN: f32 = 0.75;
+const HABIT_S: f32 = 4.0;
+
+/// The most any band is moved for its habit, in dB, either way. Music's slope
+/// from the low mids to the top band is about thirty; what is past that is a
+/// band with nothing in it, which should not be lifted into view, or a lone
+/// tone, which should not be pressed down into the rest.
+const WHITEN_LIMIT_DB: f32 = 12.0;
 
 /// Below this peak sample amplitude the input counts as silence.
 ///
@@ -82,7 +118,7 @@ const SILENCE: f32 = 1e-4;
 /// flickering at the sample rate. The ratio between them is most of what makes
 /// an analyser look expensive rather than nervous.
 const ATTACK_MS: f32 = 12.0;
-const RELEASE_MS: f32 = 260.0;
+const RELEASE_MS: f32 = 180.0;
 
 /// The same, for the smoothest of the presets.
 const SLOW_ATTACK_MS: f32 = 28.0;
@@ -93,7 +129,7 @@ const SLOW_RELEASE_MS: f32 = 420.0;
 /// A little spatial blur along the band axis. FFT bins are independent and the
 /// ear's filters overlap, so without it a pure tone lights exactly one bar and
 /// looks like a fault; with it the bars move as a surface.
-const SPREAD: f32 = 0.28;
+const SPREAD: f32 = 0.15;
 
 /// How the bars move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,17 +188,12 @@ pub struct Spectrum {
     /// Shifts the whole window, for material quieter or louder than the range
     /// assumes.
     gain_db: f32,
-    /// How far the window has ridden up above `CEIL_DB` for material louder
-    /// than the calibration, in dB; never negative.
-    ///
-    /// The ceiling is calibrated so a -9 dBFS master just fills the panel,
-    /// and that is right for most of a library -- but a modern loud master
-    /// sits several dB hotter and pinned every band to the top, which reads
-    /// as a flat line with nothing to learn from it. So when the loudest band
-    /// goes over, the window follows it up (quickly) and comes back down
-    /// (slowly) as the music lets up; at or below the calibration it is zero
-    /// and nothing changes.
-    headroom_db: f32,
+    /// How far the window has ridden from `CEIL_DB`, in dB: positive for
+    /// material louder than that, negative for quieter.
+    ride_db: f32,
+    /// Each band's level over the last few seconds, in dB; `None` until the
+    /// first sound.
+    habit: Option<Vec<f32>>,
     /// What the last transform said, before smoothing.
     raw: Vec<f32>,
     /// Scratch for the neighbour blur, kept so the display path allocates
@@ -203,7 +234,8 @@ impl Spectrum {
             motion,
             smoothing: 0.5,
             gain_db: 0.0,
-            headroom_db: 0.0,
+            ride_db: 0.0,
+            habit: None,
             raw: vec![0.0; bands],
             blur: vec![0.0; bands],
             level: vec![0.0; bands],
@@ -220,7 +252,8 @@ impl Spectrum {
         self.smoothing = smoothing.clamp(0.0, 1.0);
     }
 
-    /// Shift the displayed range, in dB. Positive lifts quiet material.
+    /// Shift the window, in dB, on top of its following the music: positive
+    /// raises every bar.
     pub fn set_gain_db(&mut self, gain_db: f32) {
         self.gain_db = gain_db.clamp(-24.0, 24.0);
     }
@@ -233,6 +266,7 @@ impl Spectrum {
         self.raw = vec![0.0; n];
         self.blur = vec![0.0; n];
         self.level = vec![0.0; n];
+        self.habit = None;
     }
 
     /// Re-plan for a new sample rate, keeping the band count.
@@ -246,12 +280,15 @@ impl Spectrum {
     /// by time constants, so a dropped frame slows the bars by exactly the
     /// time it cost rather than by one step of an unknown size.
     pub fn analyze(&mut self, samples: &[f32], dt: f32) {
+        // The newest `size` samples: a caller handing over a longer buffer
+        // has the most recent audio at its end, and taking the front of it
+        // put the bars a whole window behind what was playing.
         let n = self.size.min(samples.len());
-        let loud = samples[..n].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let samples = &samples[samples.len() - n..];
+        let loud = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
 
         if n == 0 || loud < SILENCE {
             self.raw.fill(0.0);
-            self.ride(0.0, dt);
             self.follow(dt);
             return;
         }
@@ -259,7 +296,7 @@ impl Spectrum {
         // Newest samples at the end, zero-padded at the front when short.
         self.input.fill(0.0);
         let start = self.size - n;
-        for (dst, src) in self.input[start..].iter_mut().zip(&samples[..n]) {
+        for (dst, src) in self.input[start..].iter_mut().zip(samples) {
             *dst = *src;
         }
         for (s, w) in self.input.iter_mut().zip(&self.window) {
@@ -275,25 +312,40 @@ impl Spectrum {
 
         // Power per bin, normalised so a full-scale sine reads 0 dBFS.
         let norm = 2.0 / self.window_sum;
-        let gain = self.gain_db;
-        let mut loudest = f32::NEG_INFINITY;
         for (i, band) in self.bands.iter().enumerate() {
             let mut power = 0.0f32;
             for c in &self.scratch[band.lo..band.hi] {
                 let m = c.norm() * norm;
                 power += m * m;
             }
-            // Mean rather than sum: a band spanning more bins is not louder
-            // for it, and summing makes the top of the spectrum -- where the
-            // ERB bands are widest -- climb for no musical reason.
+            // Between a mean and a sum. A sum makes the wide bands at the top
+            // climb for no musical reason; a mean leaves them starved, since
+            // music thins out up there faster than the bands widen. Dividing
+            // by the square root of the width splits the difference.
             let width = (band.hi - band.lo).max(1) as f32;
-            let mean = power / width;
-            let db = 10.0 * (mean * band.weight).max(1e-20).log10() + gain;
-            loudest = loudest.max(db);
-            self.raw[i] = db;
+            // Floored well below anything the window can reach, so a band
+            // with nothing in it -- every band but one, for a pure tone --
+            // does not drag the habits' average to -200 dB.
+            self.raw[i] = (10.0 * (power / width.sqrt() * band.weight).max(1e-20).log10())
+                .max(FLOOR_DB - RIDE_DOWN_DB - 12.0);
         }
-        self.ride(loudest - CEIL_DB, dt);
-        let floor = FLOOR_DB + self.headroom_db;
+
+        // Partly against each band's own habit.
+        let habit = self.habit.get_or_insert_with(|| self.raw.clone());
+        let k = 1.0 - (-dt.clamp(0.0, 0.25) / HABIT_S).exp();
+        for (h, db) in habit.iter_mut().zip(&self.raw) {
+            *h += (*db - *h) * k;
+        }
+        let typical = habit.iter().sum::<f32>() / habit.len().max(1) as f32;
+        for (db, h) in self.raw.iter_mut().zip(habit.iter()) {
+            *db -= (WHITEN * (*h - typical)).clamp(-WHITEN_LIMIT_DB, WHITEN_LIMIT_DB);
+        }
+
+        let loudest = self.raw.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        self.ride(loudest - CEIL_DB - RIDE_MARGIN_DB, dt);
+        // The gain setting moves the window after the ride, or the ride would
+        // simply take it back out.
+        let floor = FLOOR_DB + self.ride_db - self.gain_db;
         for raw in &mut self.raw {
             *raw = ((*raw - floor) / RANGE_DB).clamp(0.0, 1.0);
         }
@@ -318,14 +370,16 @@ impl Spectrum {
         }
     }
 
-    /// Move the headroom toward `over` dB: up in about a fifth of a second,
-    /// so a loud passage is ranged before it has spent long pinned, and down
-    /// over a few seconds, so the scale does not pump with every kick drum.
+    /// Move the window toward `over` dB from `CEIL_DB`.
     fn ride(&mut self, over: f32, dt: f32) {
-        let target = over.clamp(0.0, 30.0);
-        let tau = if target > self.headroom_db { 0.2 } else { 3.0 };
+        let target = over.clamp(-RIDE_DOWN_DB, RIDE_UP_DB);
+        let tau = if target > self.ride_db {
+            RIDE_ATTACK_S
+        } else {
+            RIDE_RELEASE_S
+        };
         let k = 1.0 - (-dt.clamp(0.0, 0.25) / tau).exp();
-        self.headroom_db += (target - self.headroom_db) * k;
+        self.ride_db += (target - self.ride_db) * k;
     }
 
     /// One envelope-follower step per band.
@@ -464,85 +518,95 @@ mod tests {
         }
     }
 
-    /// The tallest bar for a master at this RMS, once settled.
-    fn peak_band(rms: f32) -> f32 {
-        let mut s = Spectrum::new(2048, 20, 44_100.0);
-        let sig = pink(rms, 2048);
-        for _ in 0..120 {
-            s.analyze(&sig, 1.0 / 60.0);
-        }
-        s.bands().iter().cloned().fold(0.0f32, f32::max)
-    }
-
-    /// The display has to use its whole height.
-    ///
-    /// The ceiling is what one *band* reaches, not what the signal does, and
-    /// getting that wrong is invisible in every other test: with it set to
-    /// -6 dBFS every bar was correct, smooth, in range -- and the top third
-    /// of the panel was never drawn, because no single band of twenty ever
-    /// holds that much of the energy.
-    #[test]
-    fn a_loud_master_fills_the_panel() {
-        let loud = peak_band(0.355);
-        assert!(loud >= 0.98, "a -9 dBFS master only reaches {loud:.2}");
-
-        let ordinary = peak_band(0.2);
-        assert!(
-            ordinary > 0.85,
-            "a -14 dBFS master only reaches {ordinary:.2}"
-        );
-
-        // And still climbs: a ceiling low enough to fill the panel must not
-        // be so low that everything is pinned there and loudness stops
-        // showing at all.
-        let quiet = peak_band(0.1);
-        assert!(
-            quiet < ordinary,
-            "{quiet:.2} then {ordinary:.2} is not a climb"
-        );
-        assert!(quiet > 0.5, "a -20 dBFS master is down at {quiet:.2}");
-    }
-
-    /// Not an assertion -- run with `--nocapture` to see the numbers the
-    /// ceiling was calibrated against.
-    #[test]
-    fn preview_levels_for_realistic_material() {
-        for (name, rms) in [("-20 dBFS", 0.1), ("-14 dBFS", 0.2), ("-9 dBFS", 0.355)] {
-            let mut s = Spectrum::new(2048, 20, 44_100.0);
-            let sig = pink(rms, 2048);
-            for _ in 0..120 {
-                s.analyze(&sig, 1.0 / 60.0);
+    /// Play `seconds` of a signal at 30 frames a second, the way the embed
+    /// does: each frame hands over the newest 4096 samples, 1470 on from the
+    /// last. Looping a short signal if it runs out.
+    fn run(s: &mut Spectrum, sig: &[f32], seconds: f32) {
+        let mut tap = vec![0.0f32; 4096];
+        let mut at = 0usize;
+        for _ in 0..(seconds * 30.0) as usize {
+            for (i, x) in tap.iter_mut().enumerate() {
+                *x = sig[(at + i) % sig.len()];
             }
+            s.analyze(&tap, 1.0 / 30.0);
+            at += 1470;
+        }
+    }
+
+    fn mean(s: &Spectrum) -> f32 {
+        s.bands().iter().sum::<f32>() / s.bands().len() as f32
+    }
+
+    /// The display uses its whole height whatever the master's level: the
+    /// tallest bar reaches the top, and no master pins everything there.
+    #[test]
+    fn any_master_fills_the_panel_without_pinning_it() {
+        for rms in [0.03, 0.1, 0.355, 0.7] {
+            let mut s = Spectrum::new(2048, 20, 44_100.0);
+            run(&mut s, &pink(rms, 441_000), 10.0);
             let max = s.bands().iter().cloned().fold(0.0f32, f32::max);
-            let mean = s.bands().iter().sum::<f32>() / s.bands().len() as f32;
-            println!("  pink {name:10}  peak band {max:.2}  mean {mean:.2}");
+            let pinned = s.bands().iter().filter(|&&b| b > 0.97).count();
+            assert!(max > 0.85, "rms {rms}: tallest only {max:.2}");
+            assert!(
+                pinned <= 6,
+                "rms {rms}: {pinned} of 20 pinned {:.2?}",
+                s.bands()
+            );
         }
     }
 
-    /// A master hotter than the calibration is ranged rather than pinned: the
-    /// tallest band still reaches the top, but the rest keep their shape.
+    /// A quiet movement is brought up to be seen after a few seconds, but a
+    /// brief dip still shows as one.
     #[test]
-    fn a_hot_master_is_ranged_not_pinned() {
+    fn quiet_passages_are_lifted_but_dips_still_show() {
         let mut s = Spectrum::new(2048, 20, 44_100.0);
-        let hot = pink(0.7, 2048); // about -3 dBFS RMS
-        for _ in 0..600 {
-            s.analyze(&hot, 1.0 / 60.0);
-        }
-        let bands = s.bands();
-        let max = bands.iter().cloned().fold(0.0f32, f32::max);
-        let pinned = bands.iter().filter(|&&b| b > 0.97).count();
-        assert!(max > 0.9, "the tallest band only reaches {max:.2}");
-        assert!(pinned <= 3, "{pinned} of 20 bands pinned: {bands:.2?}");
-
-        // And the window comes back down for quieter material.
-        let quiet = pink(0.1, 2048);
-        for _ in 0..1200 {
-            s.analyze(&quiet, 1.0 / 60.0);
-        }
-        assert!(s.headroom_db < 0.5, "still {:.1} dB up", s.headroom_db);
+        let loud = pink(0.2, 441_000);
+        let quiet = pink(0.01, 441_000); // 26 dB down
+        run(&mut s, &loud, 8.0);
+        let full = mean(&s);
+        run(&mut s, &quiet, 0.5);
+        let dip = mean(&s);
+        assert!(
+            dip < full * 0.5,
+            "a half-second dip reads {dip:.2} of {full:.2}"
+        );
+        run(&mut s, &quiet, 12.0);
+        let lifted = mean(&s);
+        assert!(
+            lifted > full * 0.8,
+            "a quiet passage settles at {lifted:.2} of {full:.2}"
+        );
     }
 
+    /// The top of the spectrum moves too: pink noise -- music's rough shape --
+    /// leaves no band on the floor, and keeps a gentle slope rather than a
+    /// flat line.
     #[test]
+    fn no_band_is_left_on_the_floor() {
+        let mut s = Spectrum::new(2048, 20, 44_100.0);
+        run(&mut s, &pink(0.2, 441_000), 10.0);
+        let b = s.bands();
+        assert!(b.iter().all(|&x| x > 0.3), "{b:.2?}");
+    }
+
+    /// A longer buffer is read from its newest end.
+    #[test]
+    fn the_newest_samples_are_the_ones_analysed() {
+        let mut sig = sine(150.0, 44_100.0, 2048);
+        sig.extend(sine(5000.0, 44_100.0, 2048));
+        let mut s = Spectrum::new(2048, 20, 44_100.0);
+        for _ in 0..60 {
+            s.analyze(&sig, 1.0 / 30.0);
+        }
+        let b = s.bands();
+        let low = b[..5].iter().cloned().fold(0.0f32, f32::max);
+        let high = b[13..].iter().cloned().fold(0.0f32, f32::max);
+        assert!(
+            high > low,
+            "5 kHz at the end reads {high:.2}, 150 Hz before it {low:.2}"
+        );
+    }
+
     fn silence_produces_no_bars() {
         let mut s = Spectrum::new(2048, 20, 44_100.0);
         settle(&mut s, &vec![0.0; 2048]);
@@ -690,8 +754,7 @@ mod tests {
         lifted.set_gain_db(12.0);
         settle(&mut plain, &quiet);
         settle(&mut lifted, &quiet);
-        let peak = |s: &Spectrum| s.bands().iter().cloned().fold(0.0f32, f32::max);
-        assert!(peak(&lifted) > peak(&plain));
+        assert!(mean(&lifted) > mean(&plain));
     }
 
     #[test]

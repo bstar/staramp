@@ -1142,7 +1142,8 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let label_x = ax + 14;
     // Short analyzers mark every other level.
     let every = if bands.height < 64 { 2 } else { 1 };
-    for (i, label) in ["0", "−12", "−24", "−36"].iter().enumerate().step_by(every) {
+    // Quarters of the spectrum's 24 dB window, below wherever it is riding.
+    for (i, label) in ["0", "−6", "−12", "−18"].iter().enumerate().step_by(every) {
         let y = bands.y + 3 + i as u16 * (bands.height - 6) / 4;
         s.text_right(R::new(label_x, y - 6, 22, 12), *label, &hex(scale), 9, true);
     }

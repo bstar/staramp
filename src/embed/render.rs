@@ -270,6 +270,9 @@ pub enum HitTarget {
     Volume(f32),
     Visualizer,
     SeekRow,
+    Mute,
+    Spectrum,
+    Scope,
 }
 
 fn theme(palette: &Palette) -> Theme {

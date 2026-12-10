@@ -99,6 +99,11 @@ impl Styles {
         self.save_notice()
     }
 
+    pub fn set_vis(&mut self, mode: VisMode) -> Option<String> {
+        self.vis = mode;
+        self.save_notice()
+    }
+
     pub fn next_seek(&mut self) -> Option<String> {
         self.seek = self.seek.next();
         self.save_notice()

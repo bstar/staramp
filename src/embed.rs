@@ -3,6 +3,7 @@
 //! Stdio is a versioned JSON-lines protocol. This path never constructs the
 //! normal UI App, starts a control socket, records activity, or saves a session.
 
+mod deck;
 mod metadata;
 pub(crate) mod native;
 pub(crate) mod render;
@@ -17,7 +18,7 @@ pub use transport::run as run_transport_stdio;
 
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ use crate::playlist::queue::QueueItem;
 use crate::playlist::uri::TrackUri;
 use crate::vfs::Vfs;
 use crate::vis::meter::Meters;
+use crate::vis::mode::VisMode;
 use crate::vis::spectrum::{Motion, Spectrum};
 use metadata::{MetadataResult, MetadataWorker};
 use render::{HitTarget, PlayerRenderState};
@@ -105,6 +107,10 @@ enum Request {
         native_surface: bool,
         #[serde(default)]
         native_skins: bool,
+        /// The host desktop's chrome, for hosts that draw one: "warp" or
+        /// "nextstep". Unknown names fall back to the ordinary player.
+        #[serde(default)]
+        chrome: Option<String>,
         #[serde(default = "visible_default")]
         visible: bool,
     },
@@ -184,6 +190,7 @@ struct View {
     pixel_size: Option<[u16; 2]>,
     native_surface: bool,
     native_skins: bool,
+    chrome: Option<deck::Chrome>,
     last_surface: std::cell::RefCell<Option<starcore::native_surface::Surface>>,
     visible: bool,
 }
@@ -494,6 +501,13 @@ pub fn run_stdio() -> Result<()> {
                         Err(error) => tracing::error!(%error,"Cannot compose embedded player skin"),
                     }
                 }
+                if let (Some([width, height]), Some(chrome)) = (v.pixel_size, v.chrome) {
+                    if let Some(surface) =
+                        deck::surface(width, height, g, &v.palette, &state, chrome)
+                    {
+                        return surface;
+                    }
+                }
                 if let Some([width, height]) = v.pixel_size {
                     return native::classic_surface(
                         width,
@@ -590,6 +604,7 @@ fn handle_request(
             profile,
             native_surface,
             native_skins,
+            chrome,
             visible,
         } => {
             if width == 0 || height == 0 || width > MAX_WIDTH || height > MAX_HEIGHT {
@@ -630,6 +645,7 @@ fn handle_request(
                     && native_surface
                     && graphics.is_some()
                     && cfg!(feature = "terminal-graphics"),
+                chrome: chrome.as_deref().and_then(deck::Chrome::parse),
                 last_surface: Default::default(),
                 visible,
             });
@@ -779,6 +795,21 @@ fn handle_request(
                 if target == HitTarget::SeekRow {
                     return Ok(());
                 }
+                if matches!(target, HitTarget::Spectrum | HitTarget::Scope) {
+                    if button == "left" {
+                        let mode = if target == HitTarget::Scope {
+                            VisMode::Scope
+                        } else if styles.vis.needs_waveform() || styles.vis == VisMode::Off {
+                            VisMode::Peaks
+                        } else {
+                            return Ok(());
+                        };
+                        if let Some(message) = styles.set_vis(mode) {
+                            send_notice(output, message)?;
+                        }
+                    }
+                    return Ok(());
+                }
                 if button == "drag" && !matches!(target, HitTarget::Seek(_) | HitTarget::Volume(_))
                 {
                     return Ok(());
@@ -905,7 +936,22 @@ fn pointer(player: &Player, target: HitTarget) -> Result<()> {
         }
         HitTarget::Seek(value) => control(player, "seek", Some(value)),
         HitTarget::Volume(value) => control(player, "volume", Some(f64::from(value))),
-        HitTarget::Visualizer | HitTarget::SeekRow => Ok(()),
+        HitTarget::Mute => {
+            // The level before muting, as f32 bits; zero when nothing is held.
+            static HELD: AtomicU32 = AtomicU32::new(0);
+            let volume = player.volume();
+            if volume > 0. {
+                HELD.store(volume.to_bits(), Relaxed);
+                player.set_volume(0.);
+            } else {
+                let held = f32::from_bits(HELD.swap(0, Relaxed));
+                player.set_volume(if held > 0. { held } else { 0.5 });
+            }
+            Ok(())
+        }
+        HitTarget::Visualizer | HitTarget::SeekRow | HitTarget::Spectrum | HitTarget::Scope => {
+            Ok(())
+        }
     }
 }
 

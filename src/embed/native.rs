@@ -832,6 +832,10 @@ pub fn hit_test(surface: &Surface, x: u16, y: u16, duration: f64) -> Option<HitT
         "seek" => HitTarget::Seek(fraction * duration),
         "volume" => HitTarget::Volume(fraction as f32),
         "visualizer" => HitTarget::Visualizer,
+        "fader" => HitTarget::Volume(super::deck::fader_volume(fraction as f32)),
+        "mute" => HitTarget::Mute,
+        "vis_spectrum" => HitTarget::Spectrum,
+        "vis_scope" => HitTarget::Scope,
         _ => return None,
     })
 }

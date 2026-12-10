@@ -694,36 +694,41 @@ fn matrix_text(title: &str) -> Vec<char> {
 
 /// The title on a dot matrix, with the unlit dots showing through. Rows are
 /// laid as single fills and the column gaps cut afterwards, which keeps the
-/// node count to the lit runs rather than every dot.
-fn dot_matrix(s: &mut Surface, area: R, title: &str) {
-    const PITCH: u16 = 5;
-    let columns = area.width / PITCH;
+/// node count to the lit runs rather than every dot. A title too long for
+/// full-size dots gets smaller ones, and one too long for those scrolls,
+/// `seconds` of playback carrying it along with a gap before it repeats.
+fn dot_matrix(s: &mut Surface, area: R, title: &str, seconds: f64) {
+    const GAP: u16 = 4;
+    let chars = matrix_text(title.trim());
+    let span = (chars.len() as u16).saturating_mul(6).saturating_sub(1);
+    // The largest dots the title fits at; one that fits at none scrolls at
+    // the finest, so as much of it as possible is on the glass at once.
+    let pitch = if span * 5 <= area.width || area.height < 34 {
+        5.min(area.height / 7).max(3)
+    } else if span * 4 <= area.width {
+        4
+    } else {
+        3
+    };
+    let columns = area.width / pitch;
     if columns < 6 {
         return;
     }
-    let width = columns * PITCH - 1;
+    let y = area.y + (area.height.saturating_sub(7 * pitch - 1)) / 2;
+    let width = columns * pitch - 1;
     let ghost = mix(PHOSPHOR, GLASS, 0.09);
     for row in 0..7 {
         fill(
             s,
-            R::new(area.x, area.y + row * PITCH, width, PITCH - 1),
+            R::new(area.x, y + row * pitch, width, pitch - 1),
             ghost,
             0,
         );
     }
-    let mut chars = matrix_text(title);
-    let fits = usize::from((columns + 1) / 6);
-    if chars.len() > fits {
-        chars.truncate(fits.saturating_sub(1));
-        while chars.last() == Some(&' ') {
-            chars.pop();
-        }
-        chars.push('…');
-    }
+    // Runs of lit dots in the text's own columns: [column, row, length].
     let mut lit: Vec<[u16; 3]> = vec![];
     for (i, c) in chars.iter().enumerate() {
-        let rows = matrix_glyph(*c);
-        for (row, bits) in rows.iter().enumerate() {
+        for (row, bits) in matrix_glyph(*c).iter().enumerate() {
             let mut col = 0u16;
             while col < 5 {
                 if bits & (16 >> col) != 0 {
@@ -738,23 +743,42 @@ fn dot_matrix(s: &mut Surface, area: R, title: &str) {
             }
         }
     }
+    // Place each run at its screen column, clipped to the matrix. A scrolling
+    // title is drawn twice, one period apart, so it wraps around seamlessly.
+    let scrolling = span > columns;
+    let period = i32::from(span) + 1 + i32::from(GAP) * 6;
+    let offset = if scrolling {
+        // Six columns a second, after holding the start for two seconds.
+        ((seconds.max(0.) - 2.).max(0.) * 6.) as i64 % i64::from(period as u16)
+    } else {
+        0
+    } as i32;
+    let copies: &[i32] = if scrolling { &[0, 1] } else { &[0] };
     for [col, row, run] in lit {
-        fill(
-            s,
-            R::new(
-                area.x + col * PITCH,
-                area.y + row * PITCH,
-                run * PITCH - 1,
-                PITCH - 1,
-            ),
-            PHOSPHOR,
-            0,
-        );
+        for copy in copies {
+            let from = i32::from(col) - offset + copy * period;
+            let to = (from + i32::from(run)).min(i32::from(columns));
+            let from = from.max(0);
+            if to <= from {
+                continue;
+            }
+            fill(
+                s,
+                R::new(
+                    area.x + from as u16 * pitch,
+                    y + row * pitch,
+                    (to - from) as u16 * pitch - 1,
+                    pitch - 1,
+                ),
+                PHOSPHOR,
+                0,
+            );
+        }
     }
     for col in 1..columns {
         fill(
             s,
-            R::new(area.x + col * PITCH - 1, area.y, 1, 7 * PITCH - 1),
+            R::new(area.x + col * pitch - 1, y, 1, 7 * pitch - 1),
             GLASS,
             0,
         );
@@ -802,27 +826,39 @@ fn tags(tech: &str) -> Vec<String> {
 
 /// The LED analyzer: segment columns with amber and red at the top and the
 /// unlit segments faintly showing. Horizontal gaps are cut after the bars.
+/// Rows are fine enough (a few dB each) that ordinary music moves them, and
+/// each column shows the loudest of the bands it covers.
 fn analyzer(s: &mut Surface, area: R, state: &PlayerRenderState) {
-    const PITCH: u16 = 7;
-    const COLUMN: u16 = 10;
+    const PITCH: u16 = 4;
+    const COLUMN: u16 = 8;
     let rows = (area.height / PITCH).max(1);
     let columns = (area.width / COLUMN).clamp(1, 64);
     let top = area.y + area.height - rows * PITCH;
     let ghost = mix(PHOSPHOR, GLASS, 0.1);
+    let red_from = rows - (rows / 10).max(1);
+    let amber_from = red_from.saturating_sub((rows / 5).max(1));
     let zone = |row: u16| -> [u8; 3] {
-        if row + 1 == rows {
+        if row >= red_from {
             RED
-        } else if row + 3 >= rows {
+        } else if row >= amber_from {
             AMBER
         } else {
             PHOSPHOR
         }
     };
     let sample = |values: &[f32], i: u16| {
-        values
-            .get(usize::from(i) * values.len() / usize::from(columns))
+        let n = values.len();
+        if n == 0 {
+            return 0.;
+        }
+        let a = usize::from(i) * n / usize::from(columns);
+        let b = (usize::from(i + 1) * n / usize::from(columns))
+            .max(a + 1)
+            .min(n);
+        values[a..b]
+            .iter()
             .copied()
-            .unwrap_or(0.)
+            .fold(0f32, f32::max)
             .clamp(0., 1.)
     };
     for i in 0..columns {
@@ -856,9 +892,9 @@ fn analyzer(s: &mut Surface, area: R, state: &PlayerRenderState) {
             s,
             R::new(
                 area.x,
-                top + row * PITCH + PITCH - 2,
+                top + row * PITCH + PITCH - 1,
                 columns * COLUMN - 2,
-                2,
+                1,
             ),
             GLASS,
             0,
@@ -1065,7 +1101,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     letters(s, end + 10, small_top, "REMAIN", faint, 9, true, 1.5);
     let clock_h = d.height.saturating_sub(58).clamp(24, 54);
     let clock_y = d.y + (d.height - clock_h) / 2;
-    segment_clock(s, lx + 2, clock_y, clock_h, state.position);
+    let clock_end = segment_clock(s, lx + 2, clock_y, clock_h, state.position);
     let mut x = lx;
     let modes = [
         ("PLAY", state.state == PlayState::Playing),
@@ -1087,7 +1123,9 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
         }
         x = letters(s, x, small_bottom, name, color, 9, true, 1.5) + 12;
     }
-    let clock_w = 196;
+    // The clock section is as wide as its digits and labels need, so the
+    // title keeps the rest.
+    let clock_w = (clock_end + 18 - d.x).max(166);
     fill(
         s,
         R::new(d.x + clock_w, d.y + 10, 1, d.height - 20),
@@ -1096,7 +1134,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     );
 
     // Analyzer section, with its dB scale on the left and Hz under it.
-    let analyzer_w = ((d.width - clock_w) * 2 / 5).clamp(170, 470);
+    let analyzer_w = ((d.width - clock_w) / 3).clamp(170, 420);
     let ax = d.x + d.width - analyzer_w;
     fill(s, R::new(ax, d.y + 10, 1, d.height - 20), rule, 0);
     let bands = R::new(ax + 42, d.y + 12, analyzer_w - 42 - 16, d.height - 12 - 26);
@@ -1183,7 +1221,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     };
     let room = (tags_mid - 10).saturating_sub(small_top + 9);
     let title_y = small_top + 9 + room.saturating_sub(block) / 2;
-    dot_matrix(s, R::new(nx, title_y, nw, 35), &state.title);
+    dot_matrix(s, R::new(nx, title_y, nw, 35), &state.title, state.position);
     if roomy && !state.subtitle.is_empty() {
         let line = R::new(nx, title_y + 39, nw, 18);
         s.text(
@@ -1595,12 +1633,27 @@ mod tests {
     }
 
     #[test]
-    fn long_titles_end_in_an_ellipsis_inside_the_matrix() {
-        let mut long = state();
-        long.title = "An Extremely Long Title That Will Never Fit The Matrix Display".into();
+    fn long_titles_scroll_through_the_matrix_and_short_ones_hold_still() {
         let p = palette([0xcc; 3], [0, 0, 0x80]);
-        let s = surface(1325, 296, graphics(), &p, &long, Chrome::Warp).unwrap();
-        s.validate().unwrap();
+        let at = |title: &str, position: f64| {
+            let mut st = state();
+            st.title = title.into();
+            st.position = position;
+            st.bands.clear();
+            st.peaks.clear();
+            let mut s = surface(760, 274, graphics(), &p, &st, Chrome::Warp).unwrap();
+            s.validate().unwrap();
+            // Only the matrix dots: square phosphor fills (the clock's are rounded).
+            s.nodes.retain(|n| {
+                matches!(n, starcore::native_surface::Primitive::Fill { color, radius: 0, .. }
+                    if *color == hex(PHOSPHOR))
+            });
+            s.nodes
+        };
+        let long = "An Extremely Long Title That Will Never Fit The Matrix Display";
+        assert_eq!(at(long, 0.5), at(long, 1.5), "holds before scrolling");
+        assert_ne!(at(long, 3.), at(long, 4.), "then scrolls");
+        assert_eq!(at("Short", 3.), at("Short", 40.));
     }
 
     #[test]
@@ -1635,10 +1688,15 @@ mod tests {
                 ("-scope", 1100, 270, VisMode::Scope),
                 ("-small", 760, 274, VisMode::Peaks),
                 ("-short", 760, 220, VisMode::Peaks),
+                ("-long", 760, 274, VisMode::Peaks),
                 ("-wide", 1700, 380, VisMode::Peaks),
             ] {
                 let mut st = state();
                 st.vis_mode = mode;
+                if suffix == "-long" {
+                    st.title = "Sometimes In Time (Somewhere In Time 2025 Remaster)".into();
+                    st.position = 2.;
+                }
                 let s = surface(w, h, graphics(), &p, &st, chrome).unwrap();
                 let base = starcore::image::RgbaImage::from_pixel(
                     u32::from(w),

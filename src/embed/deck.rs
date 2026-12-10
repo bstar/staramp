@@ -25,6 +25,9 @@ const LAMP_ON: [u8; 3] = [0x3f, 0xe0, 0x7a];
 const LAMP_OFF: [u8; 3] = [0x4a, 0x4f, 0x4c];
 const LAMP_WELL: [u8; 3] = [0x2a, 0x2a, 0x2a];
 
+/// The cabinet's margin either side of the display.
+const SIDE: u16 = 28;
+
 /// Which desktop the host draws, as named in Configure's `chrome`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
@@ -935,6 +938,15 @@ fn scope(s: &mut Surface, area: R, wave: &[f32]) {
 
 /// Volume positions on the fader's dB scale: −∞, −30, −18, −6 and 0 dB sit at
 /// its quarters, so the useful range has most of the travel.
+/// The side of the host's close box, as wide as the display's gutter.
+const CLOSE: u16 = 22;
+
+/// The host's close box: between the display's bevel and the frame etched
+/// round the deck, a pixel clear of the bevel and its top level with it.
+fn close_slot(w: u16, display_top: u16) -> R {
+    R::new(w - SIDE + 2, display_top - 1, CLOSE, CLOSE)
+}
+
 pub fn fader_position(volume: f32) -> f32 {
     if volume <= 0. {
         return 0.;
@@ -1023,7 +1035,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let look = Look::new(chrome, palette);
     let mut surface = Surface::new(w, h, hex(look.face));
     let s = &mut surface;
-    let side = 28;
+    let side = SIDE;
 
     // An etched frame just inside the edge, so the deck reads as a panel on
     // a face of the same grey: a light line under and right of a dark one.
@@ -1090,6 +1102,13 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
         7,
     );
     fill(s, R::new(d.x + 8, d.y + 1, d.width - 16, 1), GLASS_LINE, 0);
+    // The host's close box goes in the gutter right of the display, level
+    // with its top: a slot the size of a window manager's title bar button.
+    // AMP paints nothing there and does nothing with a click on it.
+    s.hits.push(HitRegion {
+        rect: close_slot(w, top),
+        action: "close".into(),
+    });
     let faint = mix(PHOSPHOR, GLASS, 0.2);
     let rule = mix(PHOSPHOR, GLASS, 0.22);
     // A short display pulls its label rows out toward the glass's edges, to
@@ -1636,6 +1655,29 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_host_close_sits_in_the_gutter_right_of_the_display() {
+        let p = palette([0xcc; 3], [0, 0, 0x80]);
+        for (w, h, top) in [(760, 274, 38), (760, 230, 12)] {
+            let s = surface(w, h, graphics(), &p, &state(), Chrome::Warp).unwrap();
+            let close: Vec<_> = s.hits.iter().filter(|h| h.action == "close").collect();
+            assert_eq!(close.len(), 1);
+            let r = close[0].rect;
+            assert_eq!((r.width, r.height), (CLOSE, CLOSE));
+            assert_eq!(r.y, top - 1, "level with the display's bevel");
+            // Clear of the bevel (its last column is w - SIDE) and inside
+            // the etched frame (its inner line is w - 4).
+            assert!(r.x > w - SIDE && r.x + r.width <= w - 4);
+            assert!(s.hits.iter().filter(|h| h.action != "close").all(|h| {
+                h.rect.x >= r.x + r.width
+                    || h.rect.x + h.rect.width <= r.x
+                    || h.rect.y >= r.y + r.height
+                    || h.rect.y + h.rect.height <= r.y
+            }));
+            assert_eq!(crate::embed::native::hit_test(&s, r.x + 4, r.y + 4, 1.), None);
         }
     }
 

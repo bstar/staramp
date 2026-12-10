@@ -989,6 +989,16 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let s = &mut surface;
     let side = 28;
 
+    // An etched frame just inside the edge, so the deck reads as a panel on
+    // a face of the same grey: a light line under and right of a dark one.
+    for (offset, color) in [(3, look.emboss), (2, look.rule)] {
+        s.nodes.push(starcore::native_surface::Primitive::Border {
+            rect: R::new(offset, offset, w - 5, h - 5),
+            color: hex(color),
+            radius: look.tray_radius,
+        });
+    }
+
     // Faceplate: engraved name, its subtitle and a double rule to the edge.
     let faceplate = h >= FACEPLATE_H;
     let mid = 19;

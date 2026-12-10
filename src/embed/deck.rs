@@ -1404,26 +1404,24 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let fader = R::new(fx, ky + 13, 176, 20);
     let ends = (fader.x + 7, fader.width - 14);
     let at = |f: f32| ends.0 + (f32::from(ends.1) * f).round() as u16;
-    let marks = mix(look.ink, look.face, 0.75);
+    // Each mark is centred over its tick, in the face's darker ink.
     for (i, label) in ["−∞", "−30", "−18", "−6", "0"].iter().enumerate() {
         let cx = at(i as f32 / 4.);
-        let r = if i == 0 {
-            R::new(fader.x, ky + 1, 30, 12)
-        } else {
-            R::new(cx - 15, ky + 1, 30, 12)
-        };
-        if i == 0 {
-            s.text(r, *label, &hex(marks), 9, false);
-        } else {
-            s.text_centered(r, *label, &hex(marks), 9, false);
-        }
+        s.text_centered(
+            R::new(cx.saturating_sub(16), ky.saturating_sub(1), 32, 13),
+            *label,
+            &hex(look.dim),
+            10,
+            true,
+        );
     }
     let position = fader_position(state.volume);
     let filled = ((f32::from(fader.width - 2)) * position).round() as u16;
     slider(s, fader, filled, 0, &look);
-    let tick = mix(look.ink, look.face, 0.6);
+    // Long ticks under the marks, short ones between them.
+    let tick = mix(look.ink, look.face, 0.45);
     for i in 0..=8u16 {
-        let major = i % 4 == 0;
+        let major = i % 2 == 0;
         fill(
             s,
             R::new(at(f32::from(i) / 8.), ky + 36, 1, if major { 6 } else { 3 }),

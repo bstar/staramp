@@ -10,8 +10,10 @@ use crate::vis::mode::VisMode;
 use starcore::native_surface::{HitRegion, PixelRect as R, Surface};
 
 /// The smallest logical deck. Below it the host gets the ordinary player.
-const MIN_W: u16 = 860;
-const MIN_H: u16 = 250;
+const MIN_W: u16 = 680;
+const MIN_H: u16 = 216;
+/// Shorter decks drop the faceplate and give its rows to the display.
+const FACEPLATE_H: u16 = 250;
 
 const PHOSPHOR: [u8; 3] = [0x6f, 0xf2, 0xdc];
 const GLASS: [u8; 3] = [0x06, 0x0c, 0x0d];
@@ -988,33 +990,37 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let side = 28;
 
     // Faceplate: engraved name, its subtitle and a double rule to the edge.
+    let faceplate = h >= FACEPLATE_H;
     let mid = 19;
-    let end = engraved(s, 12, mid, "STAR/AMP", look.engraved, look.emboss, 15, 3.);
-    let end = engraved(
-        s,
-        end + 13,
-        mid + 1,
-        "DIGITAL AUDIO PLAYER",
-        look.engraved_small,
-        look.emboss,
-        9,
-        2.,
-    );
-    let rule_x = end + 13;
-    let rule_w = w.saturating_sub(10 + rule_x);
-    for (dy, color) in [
-        (0, look.rule),
-        (1, look.emboss),
-        (4, look.rule),
-        (5, look.emboss),
-    ] {
-        fill(s, R::new(rule_x, mid - 2 + dy, rule_w, 1), color, 0);
+    if faceplate {
+        let end = engraved(s, 12, mid, "STAR/AMP", look.engraved, look.emboss, 15, 3.);
+        let end = engraved(
+            s,
+            end + 13,
+            mid + 1,
+            "DIGITAL AUDIO PLAYER",
+            look.engraved_small,
+            look.emboss,
+            9,
+            2.,
+        );
+        let rule_x = end + 13;
+        let rule_w = w.saturating_sub(10 + rule_x);
+        for (dy, color) in [
+            (0, look.rule),
+            (1, look.emboss),
+            (4, look.rule),
+            (5, look.emboss),
+        ] {
+            fill(s, R::new(rule_x, mid - 2 + dy, rule_w, 1), color, 0);
+        }
     }
 
     // Vertical plan: header, display (which takes the slack), seek, keys.
     let controls_y = h - 12 - TRAY_H;
     let seek_y = controls_y - 12 - 40;
-    let display = R::new(side, 38, w - side * 2, seek_y - 10 - 38);
+    let top = if faceplate { 38 } else { 12 };
+    let display = R::new(side, top, w - side * 2, seek_y - 10 - top);
 
     // The display: a sunken bevel around rounded glass.
     let d = display;
@@ -1047,7 +1053,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let lx = d.x + 16;
     let end = letters(s, lx, small_top, "ELAPSED", PHOSPHOR, 9, true, 1.5);
     letters(s, end + 10, small_top, "REMAIN", faint, 9, true, 1.5);
-    let clock_h = d.height.saturating_sub(64).clamp(24, 54);
+    let clock_h = d.height.saturating_sub(58).clamp(24, 54);
     let clock_y = d.y + (d.height - clock_h) / 2;
     segment_clock(s, lx + 2, clock_y, clock_h, state.position);
     let mut x = lx;
@@ -1080,13 +1086,15 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     );
 
     // Analyzer section, with its dB scale on the left and Hz under it.
-    let analyzer_w = ((d.width - clock_w) * 2 / 5).clamp(220, 470);
+    let analyzer_w = ((d.width - clock_w) * 2 / 5).clamp(170, 470);
     let ax = d.x + d.width - analyzer_w;
     fill(s, R::new(ax, d.y + 10, 1, d.height - 20), rule, 0);
     let bands = R::new(ax + 42, d.y + 12, analyzer_w - 42 - 16, d.height - 12 - 26);
     let scale = mix(PHOSPHOR, GLASS, 0.75);
     let label_x = ax + 14;
-    for (i, label) in ["0", "−12", "−24", "−36"].iter().enumerate() {
+    // Short analyzers mark every other level.
+    let every = if bands.height < 64 { 2 } else { 1 };
+    for (i, label) in ["0", "−12", "−24", "−36"].iter().enumerate().step_by(every) {
         let y = bands.y + 3 + i as u16 * (bands.height - 6) / 4;
         s.text_right(R::new(label_x, y - 6, 22, 12), *label, &hex(scale), 9, true);
     }
@@ -1098,7 +1106,9 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
         true,
     );
     let hz = ["60", "150", "400", "1k", "2.5k", "6k", "16k"];
-    for (i, label) in hz.iter().enumerate() {
+    // Narrow analyzers label every other band.
+    let every = if bands.width < 300 { 2 } else { 1 };
+    for (i, label) in hz.iter().enumerate().step_by(every) {
         let cx = bands.x + 4 + i as u16 * (bands.width - 8) / (hz.len() as u16 - 1);
         s.text_centered(
             R::new(cx - 16, d.y + d.height - 22, 32, 12),
@@ -1175,7 +1185,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
         );
     }
     let mut tx = nx;
-    let cache = state.duration > 0. && state.buffered > 0.;
+    let cache = state.duration > 0. && state.buffered > 0. && nw >= 380;
     let tags_end = if cache { nx + nw - 130 } else { nx + nw };
     let mut list = tags(&state.tech);
     if state.bit_perfect {
@@ -1536,7 +1546,14 @@ mod tests {
     #[test]
     fn deck_is_valid_and_offers_every_control() {
         for chrome in [Chrome::Warp, Chrome::Nextstep] {
-            for (w, h) in [(1325, 296), (1900, 420), (900, 250), (2650, 592)] {
+            for (w, h) in [
+                (1325, 296),
+                (1900, 420),
+                (900, 250),
+                (2650, 592),
+                (760, 274),
+                (680, 216),
+            ] {
                 let g = if w > 2000 {
                     GraphicsConfig {
                         cell_width: 20,
@@ -1565,7 +1582,7 @@ mod tests {
     #[test]
     fn small_hosts_get_the_ordinary_player() {
         let p = palette([0xcc; 3], [0, 0, 0x80]);
-        assert!(surface(700, 296, graphics(), &p, &state(), Chrome::Warp).is_none());
+        assert!(surface(600, 296, graphics(), &p, &state(), Chrome::Warp).is_none());
         assert!(surface(1325, 200, graphics(), &p, &state(), Chrome::Warp).is_none());
     }
 
@@ -1608,6 +1625,8 @@ mod tests {
             for (suffix, w, h, mode) in [
                 ("", 1325, 296, VisMode::Peaks),
                 ("-scope", 1100, 270, VisMode::Scope),
+                ("-small", 760, 274, VisMode::Peaks),
+                ("-short", 760, 220, VisMode::Peaks),
                 ("-wide", 1700, 380, VisMode::Peaks),
             ] {
                 let mut st = state();

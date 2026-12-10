@@ -1092,8 +1092,11 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     fill(s, R::new(d.x + 8, d.y + 1, d.width - 16, 1), GLASS_LINE, 0);
     let faint = mix(PHOSPHOR, GLASS, 0.2);
     let rule = mix(PHOSPHOR, GLASS, 0.22);
-    let small_top = d.y + 16;
-    let small_bottom = d.y + d.height - 16;
+    // A short display pulls its label rows out toward the glass's edges, to
+    // leave the title the room for a size of dot that reads.
+    let margin = if d.height < 100 { 11 } else { 16 };
+    let small_top = d.y + margin;
+    let small_bottom = d.y + d.height - margin;
 
     // Clock section.
     let lx = d.x + 16;
@@ -1214,17 +1217,27 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let roomy = d.height >= 124;
     let tags_mid = small_bottom - 2;
     // Title and artist sit in the middle of the room between the labels and
-    // the tags, so a tall display does not leave them stranded at the top.
+    // the tags, so a tall display does not leave them stranded at the top,
+    // and clear of both, so a short one does not butt the matrix up against
+    // them: the dots get smaller instead. The labels' capitals end about
+    // ten pixels below their top and a tag starts eight above its middle.
+    let (lo, hi) = (small_top + 15, tags_mid.saturating_sub(13));
+    let room = hi.saturating_sub(lo);
+    let matrix_h = room.min(35);
     let block = if roomy && !state.subtitle.is_empty() {
-        57
+        matrix_h + 22
     } else {
-        35
+        matrix_h
     };
-    let room = (tags_mid - 10).saturating_sub(small_top + 9);
-    let title_y = small_top + 9 + room.saturating_sub(block) / 2;
-    dot_matrix(s, R::new(nx, title_y, nw, 35), &state.title, state.position);
+    let title_y = lo + room.saturating_sub(block) / 2;
+    dot_matrix(
+        s,
+        R::new(nx, title_y, nw, matrix_h),
+        &state.title,
+        state.position,
+    );
     if roomy && !state.subtitle.is_empty() {
-        let line = R::new(nx, title_y + 39, nw, 18);
+        let line = R::new(nx, title_y + matrix_h + 4, nw, 18);
         s.text(
             line,
             state.subtitle.replace(" · ", " — "),
@@ -1689,6 +1702,7 @@ mod tests {
                 ("-scope", 1100, 270, VisMode::Scope),
                 ("-small", 760, 274, VisMode::Peaks),
                 ("-short", 760, 220, VisMode::Peaks),
+                ("-tight", 1320, 220, VisMode::Peaks),
                 ("-long", 760, 274, VisMode::Peaks),
                 ("-wide", 1700, 380, VisMode::Peaks),
             ] {

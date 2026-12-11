@@ -6,7 +6,7 @@ mod cloud;
 mod eq_profiles;
 mod popup;
 use crate::audio::dsp::apo::{Filter, Width};
-use crate::embed::{native, render::PlayerRenderState, GraphicsConfig, Palette};
+use crate::embed::{deck, native, render::PlayerRenderState, GraphicsConfig, Palette};
 use starcore::native_surface::{
     classic::{self, Colors},
     HitRegion, HoverFill, PixelRect as R, Primitive, Surface,
@@ -320,8 +320,14 @@ pub fn graphical_root() -> Result<PathBuf> {
     Ok(crate::paths::runtime_dir()?.join("graphical"))
 }
 impl Rack<'_> {
+    /// The period desktop the theme dresses the player as, if any: the deck
+    /// STAR/FOLD shows on that desktop, drawn here too.
+    fn chrome(&self) -> Option<deck::Chrome> {
+        deck::Chrome::parse(&self.app.look.theme.id)
+    }
     fn palette(&self) -> Palette {
-        if self.reference_colors && self.app.look.theme.id != "winamp-silver" {
+        // A desktop's theme is its own colours, never the Winamp reference.
+        if self.reference_colors && self.app.look.theme.id != "winamp-silver" && self.chrome().is_none() {
             return crate::embed::skin::REFERENCE_PALETTE;
         }
         Palette::for_chrome(&self.app.look.theme)
@@ -521,6 +527,29 @@ impl Rack<'_> {
             &action,
             self.skin.hovered.as_deref() == Some(&action),
         );
+        s
+    }
+    /// The frame and title strip a desktop's deck is set in; the Rack adds
+    /// the strip's controls.
+    fn deck_window(&self, w: u16, h: u16, c: &Colors) -> Surface {
+        let title = "S T A R / A M P";
+        let mut s = Surface::new(w, h, native::hex(self.palette().bg));
+        s.background = native::hex(self.palette().bg);
+        self.frame(&mut s, R::new(0, 0, w, h), c, self.radius, false);
+        let header_colors = crate::embed::skin::colors(&self.palette());
+        native::panel_header(&mut s, w, &header_colors);
+        let title_rect = R::new(18, 7, 150, 24);
+        if !self.skins
+            || !self.skin.label(
+                &mut s,
+                title_rect,
+                title,
+                &crate::embed::skin::tone(&self.palette(), "#bbc6d5", true),
+                false,
+            )
+        {
+            label(&mut s, &header_colors, title_rect, title, 12, true);
+        }
         s
     }
     fn fold_module(&self, mut s: Surface, name: &str, c: &Colors) -> Surface {
@@ -1929,6 +1958,30 @@ impl Rack<'_> {
             "pause" => a.pause(),
             "stop" => a.handle(Action::Stop),
             "visualizer" => a.handle(Action::ToggleVisualizer),
+            // The deck's own keys.
+            "vis_spectrum" if a.vis.mode.needs_waveform() || a.vis.mode == VisMode::Off => {
+                a.vis.mode = VisMode::Peaks;
+            }
+            "vis_scope" => a.vis.mode = VisMode::Scope,
+            "mute" => {
+                // The level before muting, as f32 bits; zero when nothing is held.
+                use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+                static HELD: AtomicU32 = AtomicU32::new(0);
+                let volume = a.player.volume();
+                if volume > 0. {
+                    HELD.store(volume.to_bits(), Relaxed);
+                    a.set_volume(0.);
+                } else {
+                    let held = f32::from_bits(HELD.swap(0, Relaxed));
+                    a.set_volume(if held > 0. { held } else { 0.5 });
+                }
+            }
+            "fader" => {
+                if let Some(h) = self.surface.as_ref().and_then(|s| s.hit(x, y)) {
+                    let fraction = f32::from(x.saturating_sub(h.rect.x)) / f32::from(h.rect.width.max(1));
+                    a.set_volume(deck::fader_volume(fraction));
+                }
+            }
             "seek" | "volume" => {
                 if let Some(h) = self.surface.as_ref().and_then(|s| s.hit(x, y)) {
                     let fraction =
@@ -2066,6 +2119,9 @@ impl Rack<'_> {
         }
     }
 }
+/// The title strip over a desktop's deck, and the frame's margin below it.
+const DECK_STRIP: u16 = 46;
+
 fn append(
     target: &mut Surface,
     mut source: Surface,
@@ -2359,13 +2415,24 @@ impl Controller for Rack<'_> {
                 self.skins = false;
             }
         }
-        let player_h = 230.min(h - 40);
+        // A desktop's deck sits under a title strip like the other modules',
+        // which carries the settings, source and close controls.
+        let strip = if self.chrome().is_some() { DECK_STRIP } else { 0 };
+        let deck_h = 230.min(h - 40);
+        let player_h = deck_h + strip;
         let graphics = GraphicsConfig {
             cell_width: 8,
             cell_height: 16,
         };
         let state = self.player();
-        let mut player = if self.skins {
+        let deck = self
+            .chrome()
+            .and_then(|chrome| deck::surface(w - 16, deck_h, graphics, &palette, &state, chrome));
+        let mut player = if let Some(deck) = deck {
+            let mut s = self.deck_window(w, player_h, &c);
+            append(&mut s, deck, 8, i32::from(strip - 8), 0..player_h, 1, "deck");
+            s
+        } else if self.skins {
             self.skin
                 .logical_surface(
                     w,
@@ -4256,6 +4323,25 @@ impl App {
         // Album/Activity wells must not change their title strip's palette.
         let assert_common_headers = |rack: &Rack<'_>, image: &starcore::image::RgbaImage| {
             let scale = u32::from(rack.density);
+            let hit_of = |action: &str| {
+                rack.surface
+                    .as_ref()
+                    .unwrap()
+                    .hits
+                    .iter()
+                    .find(|hit| hit.action == action)
+                    .unwrap_or_else(|| panic!("missing header hit: {action}"))
+                    .rect
+            };
+            // A desktop's deck has no title strip of its own: the modules
+            // below it are compared with the EQ's header instead.
+            let deck = rack.chrome().is_some();
+            let (ox, oy) = if deck {
+                let eq = hit_of("fold:eq");
+                (u32::from(eq.x) - 7 * scale, u32::from(eq.y) - 7 * scale)
+            } else {
+                (0, 0)
+            };
             for action in [
                 "focus:player",
                 "fold:eq",
@@ -4263,14 +4349,10 @@ impl App {
                 "fold:activity",
                 "fold:playlist",
             ] {
-                let hit = rack
-                    .surface
-                    .as_ref()
-                    .unwrap()
-                    .hits
-                    .iter()
-                    .find(|hit| hit.action == action)
-                    .unwrap_or_else(|| panic!("missing header hit: {action}"));
+                if deck && action == "focus:player" {
+                    continue;
+                }
+                let rect = hit_of(action);
                 // Whole-panel focus hits are clipped away when the body is
                 // below the viewport; title-strip hits remain available.
                 let inset = if action == "focus:player" {
@@ -4281,12 +4363,12 @@ impl App {
                 for row in [7, 15, 30] {
                     assert_eq!(
                         image.get_pixel(
-                            u32::from(hit.rect.x) - inset + 415 * scale,
-                            u32::from(hit.rect.y) - inset + row * scale
+                            u32::from(rect.x) - inset + 415 * scale,
+                            u32::from(rect.y) - inset + row * scale
                         ),
                         // Past the player's source switch and before the
                         // album's header links: plain title strip throughout.
-                        image.get_pixel(415 * scale, row * scale),
+                        image.get_pixel(ox + 415 * scale, oy + row * scale),
                         "{action} header differs from Player/EQ at row {row}, density {scale}"
                     );
                 }
@@ -4305,6 +4387,12 @@ impl App {
                     generation: 0,
                 };
                 let scene = rack.scene(v);
+                if deck::Chrome::parse(id).is_some() {
+                    assert!(
+                        rack.surface.as_ref().unwrap().hits.iter().any(|h| h.action == "fader"),
+                        "{id}/{name}: a desktop's theme draws its deck"
+                    );
+                }
                 let theme_label = format!("Theme: {}", rack.app.look.theme.name);
                 assert!(rack.surface.as_ref().unwrap().nodes.iter().any(|node| {
                     matches!(node, Primitive::Text { text, rect, .. }
@@ -4403,6 +4491,8 @@ impl App {
                 rack.offset = 0;
             }
         }
+        // The classic player, not the deck the last theme above may draw.
+        rack.app.look.theme = crate::theme::builtin::load("winamp-classic").unwrap();
         let v2 = Viewport {
             width: 2736,
             height: 1800,

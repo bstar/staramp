@@ -6,10 +6,15 @@ use super::{base16, color::Rgb, system, Theme};
 use starcore::theme::{Resolve, ThemeFile};
 
 #[derive(PartialEq, Eq)]
-struct Snapshot {
-    name: Option<String>,
-    colors: BTreeMap<String, Rgb>,
-    dark: bool,
+enum Snapshot {
+    /// A base16 palette from Stylix, Omarchy or COSMIC.
+    Palette {
+        name: Option<String>,
+        colors: BTreeMap<String, Rgb>,
+        dark: bool,
+    },
+    /// A STAR/WM desktop's own theme, by id: taken whole, chrome and all.
+    Desktop(String),
 }
 
 #[derive(Default)]
@@ -32,13 +37,26 @@ impl SystemThemeWatch {
             return None;
         }
         self.last_check = Some(now);
+        if let Some(desktop) = starcore::theme::desktop::current() {
+            return self.update_desktop(&desktop.theme);
+        }
         self.update(system::detect().0, system::prefers_dark())
+    }
+
+    fn update_desktop(&mut self, id: &str) -> Option<Theme> {
+        let snapshot = Snapshot::Desktop(id.to_owned());
+        if self.snapshot.as_ref() == Some(&snapshot) {
+            return None;
+        }
+        let theme = super::builtin::load(id)?;
+        self.snapshot = Some(snapshot);
+        Some(theme)
     }
 
     fn update(&mut self, scheme: Option<base16::Base16Scheme>, dark: bool) -> Option<Theme> {
         // Keep the last usable palette while a source is missing or being replaced.
         let scheme = scheme.filter(base16::Base16Scheme::is_complete)?;
-        let snapshot = Snapshot {
+        let snapshot = Snapshot::Palette {
             name: scheme.name.clone(),
             colors: scheme.colors.clone(),
             dark,
@@ -87,6 +105,18 @@ mod tests {
             .is_none());
         assert!(watch.update(Some(palette("#282828")), true).is_none());
         assert!(watch.update(Some(palette("#1f1f28")), true).is_some());
+    }
+
+    #[test]
+    fn a_desktop_theme_is_taken_whole_and_followed() {
+        let mut watch = SystemThemeWatch::default();
+        let warp = watch.update_desktop("os2-warp").unwrap();
+        assert_eq!(warp.id, "os2-warp", "the builtin, not a base16 copy");
+        assert!(watch.update_desktop("os2-warp").is_none());
+        assert_eq!(watch.update_desktop("nextstep").unwrap().id, "nextstep");
+        // Off the desktop, a palette takes over again.
+        assert!(watch.update(Some(palette("#282828")), true).is_some());
+        assert!(watch.update_desktop("amiga").is_none(), "no such theme: keep the last");
     }
 
     #[test]

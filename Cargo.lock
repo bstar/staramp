@@ -4204,7 +4204,7 @@ dependencies = [
 [[package]]
 name = "starcore"
 version = "0.27.0"
-source = "git+https://github.com/bstar/starcore?rev=dfb56210dadce0db1f998a2c7e07e45ea44d7500#dfb56210dadce0db1f998a2c7e07e45ea44d7500"
+source = "git+https://github.com/bstar/starcore?rev=4c02689bc3cef334488378cebba7e59612a8fa61#4c02689bc3cef334488378cebba7e59612a8fa61"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4242,7 +4242,7 @@ dependencies = [
 [[package]]
 name = "startunes"
 version = "0.1.1"
-source = "git+https://github.com/bstar/startunes?rev=fcd7d99c39922ae65e7a1b89e186d56c867629a9#fcd7d99c39922ae65e7a1b89e186d56c867629a9"
+source = "git+https://github.com/bstar/startunes?rev=57f9cd9aaed39d653c7e59edeb9012625b7c9155#57f9cd9aaed39d653c7e59edeb9012625b7c9155"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

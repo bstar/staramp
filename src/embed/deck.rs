@@ -32,6 +32,13 @@ const SIDE: u16 = 28;
 /// one list of period chromes, shared with the host and the desktop.
 pub use starcore::theme::desktop::Chrome;
 
+/// The colours STAR/AMP wears on a desktop: its own theme for that desktop
+/// (a user's file of the same name first), never the host's. A host only
+/// says which desktop it is on.
+pub fn palette(chrome: Chrome) -> Palette {
+    Palette::for_chrome(&crate::theme::builtin::resolve_named(chrome.theme()).0)
+}
+
 /// One desktop's greys. The display is the same phosphor glass on both.
 struct Look {
     face: [u8; 3],
@@ -1535,6 +1542,15 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_wears_amps_own_theme_for_it() {
+        for chrome in Chrome::ALL {
+            let theme = crate::theme::builtin::load(chrome.theme()).unwrap();
+            assert_eq!(super::palette(*chrome), Palette::for_chrome(&theme), "{}", chrome.id());
+        }
+        assert_ne!(super::palette(Chrome::Warp).bg, super::palette(Chrome::Nextstep).bg);
+    }
     use crate::embed::render::PlayerRenderState;
     use crate::ui::panels::player::SeekStyle;
 

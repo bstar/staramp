@@ -3,7 +3,7 @@
 //! Stdio is a versioned JSON-lines protocol. This path never constructs the
 //! normal UI App, starts a control socket, records activity, or saves a session.
 
-mod deck;
+pub(crate) mod deck;
 mod metadata;
 pub(crate) mod native;
 pub(crate) mod render;
@@ -637,7 +637,12 @@ fn handle_request(
                 width,
                 height,
                 focused,
-                palette: theme,
+                // A desktop's colours come from STAR/AMP's own theme for it;
+                // the host's palette dresses only what it alone knows.
+                palette: chrome
+                    .as_deref()
+                    .and_then(deck::Chrome::parse)
+                    .map_or(theme, deck::palette),
                 graphics,
                 pixel_size,
                 native_surface,

@@ -28,22 +28,9 @@ const LAMP_WELL: [u8; 3] = [0x2a, 0x2a, 0x2a];
 /// The cabinet's margin either side of the display.
 const SIDE: u16 = 28;
 
-/// Which desktop the host draws, as named in Configure's `chrome`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Chrome {
-    Warp,
-    Nextstep,
-}
-
-impl Chrome {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "warp" => Some(Self::Warp),
-            "nextstep" => Some(Self::Nextstep),
-            _ => None,
-        }
-    }
-}
+/// Which desktop the host draws, as named in Configure's `chrome`: STAR/CORE's
+/// one list of period chromes, shared with the host and the desktop.
+pub use starcore::theme::desktop::Chrome;
 
 /// One desktop's greys. The display is the same phosphor glass on both.
 struct Look {
@@ -1605,7 +1592,8 @@ mod tests {
     fn chrome_names_are_the_hosts() {
         assert_eq!(Chrome::parse("warp"), Some(Chrome::Warp));
         assert_eq!(Chrome::parse("nextstep"), Some(Chrome::Nextstep));
-        assert_eq!(Chrome::parse("os2-warp"), None);
+        assert_eq!(Chrome::parse("os2-warp"), Some(Chrome::Warp));
+        assert_eq!(Chrome::parse("amiga"), None);
     }
 
     #[test]

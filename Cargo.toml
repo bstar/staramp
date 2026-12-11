@@ -26,7 +26,7 @@ categories = ["multimedia::audio", "command-line-utilities"]
 # Tagged releases use immutable version tags. Update this manifest and its
 # Git-sourced lock together in a separate dependency commit.
 # Use scripts/check-core.sh for newer local changes without rewriting the lock.
-starcore = { git = "https://github.com/bstar/starcore", tag = "v0.25.4", version = "0.25", features = [
+starcore = { git = "https://github.com/bstar/starcore", rev = "dfb56210dadce0db1f998a2c7e07e45ea44d7500", version = "0.27", features = [
     "image",
     "wsz",
     "audio-output",
@@ -36,7 +36,7 @@ starcore = { git = "https://github.com/bstar/starcore", tag = "v0.25.4", version
 # Apple Music: the catalog and library through the Apple Music API, and
 # Music.app on a Mac as the player, reached over SSH. Its panels are drawn
 # with the same CORE pin, so they mount here without a second ratatui.
-startunes = { git = "https://github.com/bstar/startunes", tag = "v0.1.1", version = "0.1" }
+startunes = { git = "https://github.com/bstar/startunes", rev = "fcd7d99c39922ae65e7a1b89e186d56c867629a9", version = "0.1" }
 
 # CLI
 clap = { version = "4", features = ["derive"] }

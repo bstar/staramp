@@ -5,6 +5,7 @@
 //! structure is the point: it is what makes the thing read as Winamp rather
 //! than as one more bordered box full of sections.
 
+mod activity_play;
 mod cloud;
 mod eq_profiles;
 #[cfg(feature = "terminal-graphics")]
@@ -300,6 +301,9 @@ struct SettingsState {
 
 enum PlaylistAddStep {
     Menu,
+    /// A listen from the Activity panel: `source.uri` names it and
+    /// `view_index` is its row in the activity list.
+    Activity,
     ImportAlbum,
     ImportArtist(Vec<PathBuf>),
     ImportArtistName {
@@ -1691,8 +1695,8 @@ struct Panels {
     album: bool,
     playlist: bool,
     history: bool,
-    /// First recent listen shown in the five-row Activity viewport.
-    history_scroll: usize,
+    /// Where the Activity list is scrolled to, and which listen is selected.
+    listens: activity_play::Listens,
     help: bool,
     picker: bool,
     focus: Focus,
@@ -3123,7 +3127,7 @@ impl App {
                 album: cfg.ui.show_album,
                 playlist: cfg.ui.show_playlist,
                 history: cfg.ui.show_scrobbler,
-                history_scroll: 0,
+                listens: Default::default(),
                 help: false,
                 picker: false,
                 focus: if cfg.ui.show_playlist {
@@ -4740,6 +4744,7 @@ impl App {
     fn playlist_add_len(state: &PlaylistAddState) -> usize {
         match &state.step {
             PlaylistAddStep::Menu => 6,
+            PlaylistAddStep::Activity => activity_play::MENU.len(),
             PlaylistAddStep::ImportAlbum => 2,
             PlaylistAddStep::ImportArtist(candidates) => {
                 let artist = state
@@ -4881,6 +4886,10 @@ impl App {
                 if state.cursor == 1 {
                     self.apply_reject_album(state.source);
                 }
+            }
+            PlaylistAddStep::Activity => {
+                let uri = state.source.uri.to_string();
+                self.take_activity_menu(state.cursor, state.view_index, &uri);
             }
             PlaylistAddStep::Menu => match state.cursor {
                 0 => {
@@ -6182,9 +6191,9 @@ impl App {
                 self.look.theme_selection_until = Some(Instant::now() + THEME_SELECTION_FOR);
             }
             FocusNext => self.move_focus(1),
-            CursorUp if self.panels.focus == Focus::History => self.move_history(-1),
+            CursorUp if self.panels.focus == Focus::History => self.move_history_selection(-1),
             CursorUp => self.move_cursor(-1),
-            CursorDown if self.panels.focus == Focus::History => self.move_history(1),
+            CursorDown if self.panels.focus == Focus::History => self.move_history_selection(1),
             CursorDown => self.move_cursor(1),
             // The shifted arrows, which the playlist module claims. Ten rows
             // rather than a screenful: `PageUp` is still there for that, and
@@ -6241,6 +6250,7 @@ impl App {
             FocusEqualizer => self.focus_module(Focus::Equalizer),
             FocusAlbum => self.focus_module(Focus::Album),
             FocusHistory => self.focus_module(Focus::History),
+            OpenPanelSettings if self.panels.focus == Focus::History => self.activity_enter(),
             OpenPanelSettings => self.open_settings(self.panels.focus),
             PageUp if self.panels.focus == Focus::History => self.move_history(-10),
             PageUp => self.move_cursor(-10),
@@ -6392,11 +6402,11 @@ impl App {
     /// Move the five-row Activity viewport through the retained recent log.
     fn move_history(&mut self, delta: i32) {
         let len = self.activity.snapshot().recent.len();
-        self.panels.history_scroll = shifted_history_offset(self.panels.history_scroll, delta, len);
+        self.panels.listens.scroll = shifted_history_offset(self.panels.listens.scroll, delta, len);
     }
 
     fn history_to_end(&mut self, oldest: bool) {
-        self.panels.history_scroll = if oldest {
+        self.panels.listens.scroll = if oldest {
             self.activity
                 .snapshot()
                 .recent
@@ -6570,7 +6580,7 @@ impl App {
             }
             Bar::History => {
                 // A free offset, not tied to a cursor: nothing else to move.
-                self.panels.history_scroll = above;
+                self.panels.listens.scroll = above;
             }
             Bar::Files => {
                 let Some(files) = &mut self.over.files else {
@@ -6948,6 +6958,16 @@ impl App {
                     }
                     if hit(rect, x, y) {
                         self.panels.focus = Focus::History;
+                        // Click selects a listen; a second click plays it.
+                        if let Some(index) = self.history_row_at(rect, x, y) {
+                            // Keyed on the row, not the cell: a double click
+                            // that drifts sideways is still the same listen.
+                            let again = self.register_click(rect.x, y);
+                            self.select_history(index);
+                            if again {
+                                self.play_activity(index);
+                            }
+                        }
                         return;
                     }
                 }
@@ -6960,6 +6980,9 @@ impl App {
             }
 
             MouseEventKind::Down(MouseButton::Right) => {
+                if let Some(index) = r.history.and_then(|rect| self.history_row_at(rect, x, y)) {
+                    return self.open_activity_menu(index);
+                }
                 if let Some(rect) = r.playlist {
                     if self.import.is_some() {
                         let index = self
@@ -7953,11 +7976,14 @@ impl App {
         }
 
         if let Some(rect) = r.history {
+            self.follow_history();
+            let snapshot = self.activity.snapshot();
             crate::ui::panels::history::HistoryView {
                 theme: &self.look.theme,
-                snapshot: &self.activity.snapshot(),
+                selected: self.history_selected_index(&snapshot.recent),
+                snapshot: &snapshot,
                 focused: self.panels.focus == Focus::History,
-                scroll: self.panels.history_scroll,
+                scroll: self.panels.listens.scroll,
                 bars: &mut self.bars,
             }
             .render(rect, buf);
@@ -8090,6 +8116,14 @@ impl App {
                     settings::Row::action("cancel"),
                     settings::Row::action("move whole album to quarantine"),
                 ],
+            ),
+            PlaylistAddStep::Activity => (
+                "LISTEN",
+                track,
+                activity_play::MENU
+                    .iter()
+                    .map(|label| settings::Row::action(*label))
+                    .collect(),
             ),
             PlaylistAddStep::Menu => (
                 "TRACK",

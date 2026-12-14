@@ -569,7 +569,12 @@ impl Rack<'_> {
             return false;
         };
         let regular = matches!(state.step, PlaylistAddStep::Menu);
-        if !regular && !matches!(state.step, PlaylistAddStep::ImportAlbum) {
+        if !regular
+            && !matches!(
+                state.step,
+                PlaylistAddStep::ImportAlbum | PlaylistAddStep::Activity
+            )
+        {
             return false;
         }
         let (_, _, source_rows) = App::playlist_add_rows(state);

@@ -1310,8 +1310,19 @@ impl Rack<'_> {
         let scroll = self
             .app
             .panels
-            .history_scroll
+            .listens
+            .scroll
             .min(snap.recent.len().saturating_sub(LEDGER_ROWS));
+        let selected = self.app.history_selected_index(&snap.recent);
+        // The accent, washed into this panel's ground: strong enough to tell
+        // from the hover fill, faint enough to keep the row's text readable.
+        let selection_fill = match (
+            crate::theme::color::Rgb::parse_hex(&c.panel),
+            crate::theme::color::Rgb::parse_hex(&self.selection_color()),
+        ) {
+            (Ok(ground), Ok(accent)) => ground.mix(accent, 0.28).to_hex(),
+            _ => c.title.clone(),
+        };
         for (i, row) in snap
             .recent
             .iter()
@@ -1321,7 +1332,9 @@ impl Rack<'_> {
         {
             let y = 121 + i as u16 * 23;
             let action = format!("activity-row:{}", scroll + i);
-            if self.skin.hovered.as_deref() == Some(&action) {
+            if selected == Some(scroll + i) {
+                s.fill(R::new(10, y, w - 20, 23), &selection_fill, 0);
+            } else if self.skin.hovered.as_deref() == Some(&action) {
                 s.fill(R::new(10, y, w - 20, 23), &c.title, 0);
             }
             classic::label(
@@ -2079,8 +2092,17 @@ impl Rack<'_> {
                     a.eq.stage = i;
                     a.panels.focus = Focus::Equalizer;
                 }
-                if name.starts_with("activity-row:") {
-                    a.panels.focus = Focus::History;
+                if let Some(i) = name
+                    .strip_prefix("activity-row:")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    // Click selects; a second click on the same listen plays
+                    // it. The column keeps these apart from playlist rows.
+                    let again = a.edit.last_click.click(1, i as u16);
+                    a.select_history(i);
+                    if again {
+                        a.play_activity(i);
+                    }
                 }
                 if let Some(i) = name
                     .strip_prefix("playlist:")
@@ -2528,6 +2550,7 @@ impl Controller for Rack<'_> {
             } else {
                 module_w
             };
+            self.app.follow_history();
             let s = self.activity(activity_w, &detail_colors, font);
             let s = self.fold_module(s, "activity", &detail_colors);
             let row_height = if paired {
@@ -3067,7 +3090,7 @@ impl Controller for Rack<'_> {
                     let theme_before = self.app.look.theme.name.clone();
                     self.app.dispatch_key(KeyEvent::new(code, modifiers));
                     if !self.overlay && self.app.panels.focus == Focus::History {
-                        self.app.panels.history_scroll = self.app.panels.history_scroll.min(
+                        self.app.panels.listens.scroll = self.app.panels.listens.scroll.min(
                             self.app
                                 .activity
                                 .snapshot()
@@ -3335,10 +3358,10 @@ impl Controller for Rack<'_> {
                     {
                         self.app.panels.focus = Focus::History;
                         if action == "scroll_up" {
-                            self.app.panels.history_scroll =
-                                self.app.panels.history_scroll.saturating_sub(1);
+                            self.app.panels.listens.scroll =
+                                self.app.panels.listens.scroll.saturating_sub(1);
                         } else {
-                            self.app.panels.history_scroll = (self.app.panels.history_scroll + 1)
+                            self.app.panels.listens.scroll = (self.app.panels.listens.scroll + 1)
                                 .min(
                                     self.app
                                         .activity
@@ -3390,6 +3413,14 @@ impl Controller for Rack<'_> {
                     }
                 }
                 if action == "down" && button == 1 {
+                    if let Some(index) = hit
+                        .as_deref()
+                        .and_then(|name| name.strip_prefix("activity-row:"))
+                        .and_then(|row| row.parse::<usize>().ok())
+                    {
+                        self.context_anchor = Some([px, py]);
+                        self.app.open_activity_menu(index);
+                    }
                     if let Some(index) = hit
                         .as_deref()
                         .and_then(|name| name.strip_prefix("playlist:"))
@@ -4110,7 +4141,7 @@ impl App {
         // No provider setup or network requests are involved in the fixture.
         {
             use crate::activity::{Provider, ProviderStatus, Recent, Snapshot};
-            let scroll = rack.app.panels.history_scroll;
+            let scroll = rack.app.panels.listens.scroll;
             let mut snapshot = Snapshot {
                 providers: vec![
                     ProviderStatus {
@@ -4128,6 +4159,7 @@ impl App {
                 ],
                 recent: (0..10)
                     .map(|i| Recent {
+                        id: i64::from(i),
                         artist: Some("Black Sabbath".into()),
                         title: Some(format!("Listen {i} — 世界")),
                         listened_ms: 132000,
@@ -4154,7 +4186,7 @@ impl App {
                 provider_state(&snapshot, Provider::Listenbrainz),
                 ("Set up", false)
             );
-            rack.app.panels.history_scroll = usize::MAX;
+            rack.app.panels.listens.scroll = usize::MAX;
             for density in [1, 2] {
                 rack.skin
                     .prepare(&rack.palette(), density, rack.radius == 0)?;
@@ -4172,6 +4204,37 @@ impl App {
                 assert_eq!(rows.len(), LEDGER_ROWS);
                 assert_eq!(rows[0].action, "activity-row:4");
                 assert_eq!(rows[5].action, "activity-row:9");
+                // The selected listen is filled; the others are not.
+                rack.app.panels.listens.selected = Some(7);
+                let marked = rack.activity_view(
+                    592,
+                    &crate::embed::skin::colors(&rack.palette()),
+                    12,
+                    &snapshot,
+                );
+                rack.app.panels.listens.selected = None;
+                let fills = |s: &Surface, y: u16| {
+                    s.nodes
+                        .iter()
+                        .filter(|n| matches!(n, Primitive::Fill { rect, .. } if rect.y == y && rect.height == 23))
+                        .count()
+                };
+                let row = |i: usize| rows[i].rect.y;
+                assert_eq!(
+                    fills(&marked, row(3)),
+                    1,
+                    "listen 7 is the fourth row on show"
+                );
+                assert_eq!(fills(&marked, row(2)), 0);
+                let marked = marked.at_density(density)?;
+                starcore::terminal_graphics::renderer::render_surface_overlay(
+                    &starcore::image::RgbaImage::new(
+                        u32::from(marked.width),
+                        u32::from(marked.height),
+                    ),
+                    &marked,
+                )?
+                .save(output.join(format!("compact-ledger-selected-{density}x.png")))?;
                 assert!(rows.iter().all(|h| h.rect.y + h.rect.height < 277));
                 let ledger = ledger.at_density(density)?;
                 ledger.validate()?;
@@ -4184,7 +4247,7 @@ impl App {
                 )?
                 .save(output.join(format!("compact-ledger-activity-{density}x.png")))?;
             }
-            rack.app.panels.history_scroll = scroll;
+            rack.app.panels.listens.scroll = scroll;
         }
         for (width, height, rows) in [(1400, 2000, 100), (2737, 2401, 70)] {
             let v = Viewport {
@@ -4389,7 +4452,12 @@ impl App {
                 let scene = rack.scene(v);
                 if deck::Chrome::parse(id).is_some() {
                     assert!(
-                        rack.surface.as_ref().unwrap().hits.iter().any(|h| h.action == "fader"),
+                        rack.surface
+                            .as_ref()
+                            .unwrap()
+                            .hits
+                            .iter()
+                            .any(|h| h.action == "fader"),
                         "{id}/{name}: a desktop's theme draws its deck"
                     );
                 }

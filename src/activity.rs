@@ -454,7 +454,7 @@ impl Store {
     fn recent(&self, n: usize) -> Result<Vec<Recent>> {
         let mut stmt = self.conn.prepare(
             "SELECT h.artist,h.title,h.album,h.year,h.uri,h.outcome,h.listened_ms,
-                    SUM(d.state='sent'),COUNT(d.history_id),SUM(d.state IN ('retry','blocked'))
+                    SUM(d.state='sent'),COUNT(d.history_id),SUM(d.state IN ('retry','blocked')),h.id
              FROM play_history h LEFT JOIN scrobble_delivery d ON d.history_id=h.id
              GROUP BY h.id ORDER BY h.started_at DESC, h.id DESC LIMIT ?1",
         )?;
@@ -470,6 +470,7 @@ impl Store {
                 sent: r.get::<_, i64>(7).unwrap_or(0),
                 deliveries: r.get(8)?,
                 errors: r.get::<_, i64>(9).unwrap_or(0),
+                id: r.get(10)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -492,6 +493,9 @@ fn truncate_error(s: &str) -> String {
 
 #[derive(Debug, Clone, Default)]
 pub struct Recent {
+    /// The listen's row in `play_history`: what keeps a selection on the same
+    /// listen while newer ones push it down the list.
+    pub id: i64,
     pub artist: Option<String>,
     pub title: Option<String>,
     pub album: Option<String>,

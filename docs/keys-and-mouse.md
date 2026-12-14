@@ -145,9 +145,16 @@ delete, and APO import and export. See [Equalizer](equalizer.md).
 
 ### Activity panel
 
-`j`/`k`, the arrow keys, page keys and `home`/`end` scroll the recent-listen
-log instead of moving the playlist cursor. The panel shows five listens at a
-time and retains the latest 100 for navigation.
+`j`/`k` and the arrow keys select a listen, scrolling the log to keep it in
+view; the page keys and `home`/`end` scroll without selecting. `enter` plays
+the selected listen, or opens the panel's settings when nothing is selected.
+The panel shows five listens at a time and retains the latest 100.
+
+Playing a listen keeps your playlist. A song already in it plays where it is;
+otherwise it goes in straight after the current song and plays, and the
+playlist carries on after it. A listen whose file is no longer in the library
+says so in the status bar. The selection stays on its listen as new ones
+arrive above it, and so does a scrolled list.
 
 ## Equalizer, appearance, general
 
@@ -224,6 +231,19 @@ playlist is an unsaved queue edit, and `ctrl+s` makes it permanent.
 | wheel over the cover | previous / next candidate |
 | click album / artist | open its music database page |
 | click `retry` | look the cover up again |
+
+### Activity
+
+| Gesture | Does |
+| --- | --- |
+| click a listen | select it |
+| double-click a listen | play it now, as `enter` does |
+| right-click a listen | play now, play its album from here, play next, or add to the end of the playlist |
+| wheel over the panel | scroll the log |
+
+"Play album from here" replaces the playlist with the listen's whole album,
+unsaved, and starts at the listen; the playlist you had loaded is untouched on
+disk. "Play next" moves the song up if it is already queued.
 
 ### Overlays
 

@@ -80,7 +80,10 @@ impl RemoteAudio {
         app: &App,
         cap: starcore::terminal_graphics::capabilities::Capabilities,
     ) {
-        if cap.local_media {
+        // A mirror is a remote control, like ncmpcpp against mpd: playback
+        // stays on the machine that owns it. Taking the route here would move
+        // the owner's audio into this window and pause it when it closes.
+        if cap.local_media || app.is_mirror() {
             return;
         }
         self.close();

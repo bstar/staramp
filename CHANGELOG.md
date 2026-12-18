@@ -11,6 +11,8 @@ and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html)
   over SSH, opens a mirror of the running player instead of failing. Every
   window shows and controls the same playback, which stays on the machine
   running the player. A mirror closes with its window.
+- A mirror opened over SSH no longer takes the host's audio into its own
+  window, or pauses the player when it closes.
 - An SSH shell without the STAR/CORE Kitty bridge can open STAR/AMP. It
   attaches to the player on the host rather than refusing for want of a local
   audio bridge.

@@ -1301,7 +1301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2533,7 +2533,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2696,10 +2696,22 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
+ "bitflags 2.13.2",
  "dispatch2",
  "objc2",
  "objc2-core-foundation",
  "objc2-io-surface",
+]
+
+[[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
 ]
 
 [[package]]
@@ -3764,7 +3776,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4204,7 +4216,7 @@ dependencies = [
 [[package]]
 name = "starcore"
 version = "0.27.0"
-source = "git+https://github.com/bstar/starcore?rev=4c02689bc3cef334488378cebba7e59612a8fa61#4c02689bc3cef334488378cebba7e59612a8fa61"
+source = "git+https://github.com/bstar/starcore?rev=fbf3878df7074a17dbb0b7394175b2379a91aa94#fbf3878df7074a17dbb0b7394175b2379a91aa94"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4216,6 +4228,9 @@ dependencies = [
  "ffmpeg-next",
  "image",
  "memmap2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
  "pkg-config",
  "png 0.18.1",
  "pollster",
@@ -4226,6 +4241,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "swash",
  "tempfile",
  "tiny-skia",
  "toml",
@@ -4242,7 +4258,7 @@ dependencies = [
 [[package]]
 name = "startunes"
 version = "0.1.1"
-source = "git+https://github.com/bstar/startunes?rev=57f9cd9aaed39d653c7e59edeb9012625b7c9155#57f9cd9aaed39d653c7e59edeb9012625b7c9155"
+source = "git+https://github.com/bstar/startunes?rev=7378e8485fae80b3bc7727a8edcd4071dc87390d#7378e8485fae80b3bc7727a8edcd4071dc87390d"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4573,7 +4589,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5664,7 +5680,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

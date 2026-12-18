@@ -5,6 +5,17 @@ and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening STAR/AMP while it is already open in another window, locally or
+  over SSH, opens a mirror of the running player instead of failing. Every
+  window shows and controls the same playback, which stays on the machine
+  running the player. A mirror closes with its window.
+- An SSH shell without the STAR/CORE Kitty bridge can open STAR/AMP. It
+  attaches to the player on the host rather than refusing for want of a local
+  audio bridge.
+- The visualizer no longer stops when the pointer leaves the Kitty window.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

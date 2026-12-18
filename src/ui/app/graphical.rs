@@ -2283,6 +2283,10 @@ impl Controller for Rack<'_> {
     fn detached(&mut self) {
         self.app.frontend_attached = false;
         self.audio.detached(self.app);
+        // A mirror exists for its window. The player it mirrors keeps playing.
+        if self.app.is_mirror() {
+            self.app.quit = true;
+        }
     }
     fn media(&mut self, message: starcore::terminal_graphics::media::ToHost) {
         self.audio.receive(self.app, message);

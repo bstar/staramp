@@ -2060,7 +2060,10 @@ fn launch_session_with(
             let socket = ensure_graphical(name, target.as_deref(), attach_only)?;
             return terminal.relay_with_presentation(&socket, None, Some(cells));
         }
-        anyhow::ensure!(std::env::var_os("SSH_CONNECTION").is_none(),"No local audio bridge is available. Run `staramp --ssh HOST` from your local machine, or install the STAR/CORE Kitty integration.");
+        // An SSH shell without a bridge attaches like a local terminal: it
+        // mirrors the running player session, or starts one, and the audio
+        // plays on this machine. starcore keeps audio off an unbridged remote
+        // frontend, so every attached window controls the same playback.
     }
     paths::init_private_dirs();
     let result = client::run_with_preference(
@@ -2165,13 +2168,22 @@ fn launch_graphical_import(
 fn ensure_graphical(name: &str, target: Option<&Path>, attach_only: bool) -> Result<PathBuf> {
     use starcore::terminal_graphics::session;
     let root = paths::runtime_dir()?.join("graphical");
-    let socket = session::socket_path(&root, name)?;
+    let mut socket = session::socket_path(&root, name)?;
+    let mut name = std::borrow::Cow::Borrowed(name);
     if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-        return Ok(socket);
+        // The session serves one window. Another window gets a session of its
+        // own, whose player finds the running one and mirrors it, the way
+        // several ncmpcpp clients share one mpd.
+        if attach_only || !session::has_window(&root, &name) {
+            return Ok(socket);
+        }
+        sweep_window_sessions(&root, &name);
+        name = format!("{name}-{}", std::process::id()).into();
+        socket = session::socket_path(&root, &name)?;
     }
     anyhow::ensure!(!attach_only, "No running player session named {name}");
     let mut child = std::process::Command::new(std::env::current_exe()?);
-    child.args(["--graphical-server", name]);
+    child.args(["--graphical-server", &name]);
     if let Some(target) = target {
         child.arg("--directory").arg(target);
     }
@@ -2193,6 +2205,32 @@ fn ensure_graphical(name: &str, target: Option<&Path>, attach_only: bool) -> Res
     let _ = child.wait();
     anyhow::bail!("Player session did not become ready")
 }
+/// Remove the sockets of per-window sessions whose server is gone. A server
+/// killed with its terminal leaves them behind, each under a new name.
+#[cfg(feature = "terminal-graphics")]
+fn sweep_window_sessions(root: &Path, name: &str) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let prefix = format!("{name}-");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let window = stem
+            .strip_prefix(&prefix)
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+        if window
+            && path.extension().is_some_and(|e| e == "sock")
+            && std::os::unix::net::UnixStream::connect(&path).is_err()
+        {
+            let _ = std::fs::remove_file(path.with_extension("window"));
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 #[cfg(feature = "terminal-graphics")]
 fn graphical_relay(name: &str, target: Option<&Path>, attach_only: bool) -> Result<()> {
     starcore::terminal_graphics::session::relay(&ensure_graphical(name, target, attach_only)?)
@@ -2586,6 +2624,30 @@ fn init_logging(verbose: bool) -> Result<impl Sized> {
 #[cfg(test)]
 mod launch_tests {
     use super::*;
+
+    #[cfg(feature = "terminal-graphics")]
+    #[test]
+    fn sweep_removes_only_dead_window_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let dead = [file("player-123.sock"), file("player-123.window")];
+        let kept = [
+            file("player.sock"),
+            file("player.window"),
+            file("player-imports.sock"),
+            file("other-123.sock"),
+        ];
+        let live = root.path().join("player-456.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+        sweep_window_sessions(root.path(), "player");
+        assert!(dead.iter().all(|p| !p.exists()));
+        assert!(kept.iter().all(|p| p.exists()));
+        assert!(live.exists());
+    }
 
     #[test]
     fn graphical_import_keeps_its_staging_and_quarantine_arguments() {

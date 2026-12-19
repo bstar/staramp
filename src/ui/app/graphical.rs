@@ -23,6 +23,12 @@ const ALBUM_COVER: u16 = 160;
 const ALBUM_COVER_Y: u16 = 50;
 /// Breathing room between the rack and the window's edges, in logical pixels.
 const RACK_PADDING: u16 = 8;
+/// STAR/CORE's renderer badge, in physical pixels: it is drawn this wide at
+/// the right of a slot this wide, 8 px in from the slot's right edge.
+const BADGE_WIDTH: u16 = 44;
+const BADGE_SLOT: u16 = 52;
+/// Logical space between the last status toggle and the badge.
+const BADGE_GAP: u16 = 16;
 
 fn filter_caption(filter: &Filter) -> &'static str {
     use crate::audio::dsp::apo::BiquadKind as K;
@@ -2719,7 +2725,21 @@ impl Controller for Rack<'_> {
         );
         let advance = 8;
         let status_width = indicator_width(&segments) * advance;
-        let status_x = w.saturating_sub(status_width + 8);
+        // The footer ends in a slot for STAR/CORE's GPU/CPU badge, which is
+        // drawn in physical pixels; without one the renderer paints it over
+        // the window's corner, across the last status toggle.
+        let badge = BADGE_WIDTH.div_ceil(density);
+        let status_x = w.saturating_sub(status_width + 8 + badge + BADGE_GAP);
+        let indicator = {
+            // The badge's right edge meets the footer's 8 px margin.
+            let right = self.inset + (w - 8) * density;
+            starcore::native_surface::PixelRect::new(
+                right - BADGE_WIDTH,
+                self.inset + footer_y * density,
+                BADGE_SLOT,
+                (font + 12) * density,
+            )
+        };
         classic::label(
             &mut surface,
             R::new(8, footer_y, 64, font + 12),
@@ -3017,6 +3037,7 @@ impl Controller for Rack<'_> {
             },
             surface: padded(surface.clone(), self.inset),
         });
+        scene.indicator = Some(indicator);
         if !self.skins
             && !self.overlay
             && self.app.panels.album
@@ -3686,6 +3707,19 @@ impl App {
                 .unpad(Some([u32::from(close.x) + 1, u32::from(close.y) + 1]), 0, 0)
                 .unwrap();
             assert_eq!(inner.hit(x as u16, y as u16).unwrap().action, "close:app");
+            // The renderer badge has the end of the footer to itself.
+            let slot = scene.indicator.expect("footer seats the renderer badge");
+            let badge = R::new(slot.x + slot.width - BADGE_SLOT, slot.y, BADGE_WIDTH, slot.height);
+            assert_eq!(badge.x + badge.width, 1280 - RACK_PADDING - 8);
+            for node in &sent.nodes {
+                let r = node.rect();
+                let text = matches!(node, Primitive::Text { .. });
+                let overlaps = r.x < badge.x + badge.width
+                    && badge.x < r.x + r.width
+                    && r.y < badge.y + badge.height
+                    && badge.y < r.y + r.height;
+                assert!(!(text && overlaps), "{node:?} runs under the badge");
+            }
             rack.padding = 0;
         }
         // Help owns keyboard, paste and pointer input in both presentations.

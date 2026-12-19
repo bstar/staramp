@@ -9,6 +9,8 @@ and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html)
 
 - The graphical window keeps a little padding between its panels and the
   window's edges.
+- The GPU/CPU renderer badge sits at the end of the footer instead of over
+  the last status toggle.
 
 ### Fixed
 

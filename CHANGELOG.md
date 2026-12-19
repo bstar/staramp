@@ -5,6 +5,11 @@ and this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed
+
+- The graphical window keeps a little padding between its panels and the
+  window's edges.
+
 ### Fixed
 
 - Opening STAR/AMP while it is already open in another window, locally or

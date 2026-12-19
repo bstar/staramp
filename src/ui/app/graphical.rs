@@ -21,6 +21,8 @@ const LEDGER_HEIGHT: u16 = 320;
 const LEDGER_ROWS: usize = 6;
 const ALBUM_COVER: u16 = 160;
 const ALBUM_COVER_Y: u16 = 50;
+/// Breathing room between the rack and the window's edges, in logical pixels.
+const RACK_PADDING: u16 = 8;
 
 fn filter_caption(filter: &Filter) -> &'static str {
     use crate::audio::dsp::apo::BiquadKind as K;
@@ -204,6 +206,11 @@ pub struct Rack<'a> {
     local_hover: bool,
     reference_colors: bool,
     density: u16,
+    /// Logical padding around the rack.
+    padding: u16,
+    /// Physical offset of the last rack scene within the window. Everything
+    /// the rack records is in its own unpadded space; input is shifted back.
+    inset: u16,
     resume_scroll: usize,
     resume_fresh: bool,
 }
@@ -309,6 +316,8 @@ impl App {
                 local_hover: false,
                 reference_colors: cfg.ui.graphical_palette == "classic",
                 density: 1,
+                padding: RACK_PADDING,
+                inset: 0,
                 resume_scroll: 0,
                 resume_fresh: false,
                 folded: Default::default(),
@@ -2144,6 +2153,43 @@ impl Rack<'_> {
 /// The title strip over a desktop's deck, and the frame's margin below it.
 const DECK_STRIP: u16 = 46;
 
+/// The rack as the window shows it: moved in from the edges by `inset`
+/// physical pixels, on a canvas that much larger on every side.
+fn padded(mut surface: Surface, inset: u16) -> Surface {
+    if inset == 0 {
+        return surface;
+    }
+    let shift = |r: R| R::new(r.x + inset, r.y + inset, r.width, r.height);
+    for node in &mut surface.nodes {
+        let r = shift(node.rect());
+        *node.rect_mut() = r;
+    }
+    for rule in &mut surface.text_rules {
+        rule.end += inset;
+    }
+    for region in &mut surface.cursors {
+        region.rect = shift(region.rect);
+    }
+    surface.hits = padded_hits(&surface.hits, inset);
+    surface.width += 2 * inset;
+    surface.height += 2 * inset;
+    surface
+}
+
+fn padded_hits(hits: &[HitRegion], inset: u16) -> Vec<HitRegion> {
+    hits.iter()
+        .map(|hit| HitRegion {
+            rect: R::new(
+                hit.rect.x + inset,
+                hit.rect.y + inset,
+                hit.rect.width,
+                hit.rect.height,
+            ),
+            action: hit.action.clone(),
+        })
+        .collect()
+}
+
 fn append(
     target: &mut Surface,
     mut source: Surface,
@@ -2253,6 +2299,25 @@ fn append(
         }
     }
 }
+impl Rack<'_> {
+    /// Logical height of the rack, inside its padding.
+    fn rack_height(&self) -> i32 {
+        (self.viewport.height as i32 - 2 * i32::from(self.inset)) / i32::from(self.density)
+    }
+
+    /// A window pointer position in the rack's own pixels.
+    fn unpad(&self, pixel: Option<[u32; 2]>, x: u16, y: u16) -> Option<[u32; 2]> {
+        if self.inset == 0 {
+            return pixel;
+        }
+        let [px, py] = pixel.unwrap_or([
+            u32::from(x) * self.viewport.width / u32::from(self.viewport.columns.max(1)),
+            u32::from(y) * self.viewport.height / u32::from(self.viewport.rows.max(1)),
+        ]);
+        let inset = u32::from(self.inset);
+        Some([px.saturating_sub(inset), py.saturating_sub(inset)])
+    }
+}
 impl Controller for Rack<'_> {
     fn attached(&mut self) {
         self.app.frontend_attached = true;
@@ -2322,6 +2387,7 @@ impl Controller for Rack<'_> {
             self.skin.hovered = None;
         }
         self.viewport = v;
+        self.inset = 0;
         self.revision += 1;
         self.overlay = false;
         self.modal_focus = None;
@@ -2425,8 +2491,10 @@ impl Controller for Rack<'_> {
             1
         };
         self.density = density;
-        let w = v.width as u16 / density;
-        let h = v.height as u16 / density;
+        let pad = self.padding;
+        self.inset = pad * density;
+        let w = v.width as u16 / density - 2 * pad;
+        let h = v.height as u16 / density - 2 * pad;
         let footer_y = h - font - 12;
         let import_banner = self.app.import_banner();
         let content_bottom = footer_y.saturating_sub(if import_banner.is_some() {
@@ -2933,8 +3001,8 @@ impl Controller for Rack<'_> {
         }
         // Odd viewport dimensions leave a one-pixel gutter at 2x density.
         // Pad the canvas instead of scaling every fixed atlas crop to fit it.
-        surface.width = v.width as u16;
-        surface.height = v.height as u16;
+        surface.width = v.width as u16 - 2 * self.inset;
+        surface.height = v.height as u16 - 2 * self.inset;
         let mut scene = Scene::from_buffer(
             &starcore::ratatui::buffer::Buffer::empty(area),
             v,
@@ -2947,7 +3015,7 @@ impl Controller for Rack<'_> {
                 width: v.columns,
                 height: v.rows,
             },
-            surface: surface.clone(),
+            surface: padded(surface.clone(), self.inset),
         });
         if !self.skins
             && !self.overlay
@@ -2976,7 +3044,15 @@ impl Controller for Rack<'_> {
                         cover * density,
                         cover * density,
                     );
-                    let (rect, canvas, bounds) = cover_layout(v, slot);
+                    let (rect, canvas, bounds) = cover_layout(
+                        v,
+                        R::new(
+                            slot.x + self.inset,
+                            slot.y + self.inset,
+                            slot.width,
+                            slot.height,
+                        ),
+                    );
                     let key = CoverKey {
                         serial,
                         canvas,
@@ -3014,7 +3090,7 @@ impl Controller for Rack<'_> {
             }
         }
         if let Some(Component::Surface { surface: drawn, .. }) = scene.components.first_mut() {
-            drawn.hits.clone_from(&surface.hits);
+            drawn.hits = padded_hits(&surface.hits, self.inset);
         }
         use std::hash::{Hash, Hasher};
         let mut interaction = std::collections::hash_map::DefaultHasher::new();
@@ -3122,11 +3198,9 @@ impl Controller for Rack<'_> {
                             if *start - i32::from(self.offset) < i32::from(top) {
                                 self.offset = (*start - i32::from(top)).max(0) as u16;
                             } else if end - i32::from(self.offset)
-                                > self.viewport.height as i32 / i32::from(self.density) - 40
+                                > self.rack_height() - 40
                             {
-                                self.offset = (end
-                                    - self.viewport.height as i32 / i32::from(self.density)
-                                    + 40)
+                                self.offset = (end - self.rack_height() + 40)
                                     .max(0) as u16;
                             }
                             self.offset = self.offset.min(self.max_offset);
@@ -3162,6 +3236,7 @@ impl Controller for Rack<'_> {
                 pixel,
                 modifiers,
             } => {
+                let pixel = self.unpad(pixel, x, y);
                 if self.app.panels.help && self.surface.is_some() {
                     let [px, py] = pixel.unwrap_or([
                         u32::from(x) * self.viewport.width
@@ -3571,10 +3646,48 @@ impl App {
             local_hover: true,
             reference_colors: true,
             density: 1,
+            // Geometry tests address the rack in its own coordinates.
+            padding: 0,
+            inset: 0,
             resume_scroll: 0,
             resume_fresh: false,
             folded: Default::default(),
         };
+        // The window shows the rack inset from its edges, and a pointer there
+        // reaches the control drawn under it.
+        {
+            let v = Viewport {
+                width: 1280,
+                height: 800,
+                columns: 128,
+                rows: 40,
+                generation: 0,
+            };
+            rack.padding = RACK_PADDING;
+            let scene = rack.scene(v);
+            let Some(Component::Surface { surface: sent, .. }) = scene.components.first() else {
+                panic!("rack scene has no surface");
+            };
+            let inner = rack.surface.as_ref().unwrap();
+            assert_eq!(rack.inset, RACK_PADDING);
+            assert_eq!((sent.width, sent.height), (1280, 800));
+            assert_eq!(
+                (inner.width, inner.height),
+                (1280 - 2 * RACK_PADDING, 800 - 2 * RACK_PADDING)
+            );
+            for node in &sent.nodes {
+                let r = node.rect();
+                assert!(r.x >= RACK_PADDING && r.y >= RACK_PADDING, "{node:?}");
+                assert!(r.x + r.width <= 1280 - RACK_PADDING, "{node:?}");
+                assert!(r.y + r.height <= 800 - RACK_PADDING, "{node:?}");
+            }
+            let close = sent.hits.iter().find(|h| h.action == "close:app").unwrap().rect;
+            let [x, y] = rack
+                .unpad(Some([u32::from(close.x) + 1, u32::from(close.y) + 1]), 0, 0)
+                .unwrap();
+            assert_eq!(inner.hit(x as u16, y as u16).unwrap().action, "close:app");
+            rack.padding = 0;
+        }
         // Help owns keyboard, paste and pointer input in both presentations.
         {
             let playing = rack.app.player.state.playing.load(Relaxed);

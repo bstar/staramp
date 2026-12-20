@@ -134,6 +134,15 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn led_ink<'a>(state: &'a PlayerRenderState, accent: &'a str, row: u16, height: u16) -> &'a str {
+    if state.vis_mode == VisMode::Leds {
+        if let Some(colors) = &state.led_ramp {
+            return &colors[(usize::from(row) * 16 / usize::from(height.max(1))).min(15)];
+        }
+    }
+    accent
+}
+
 /// Indeterminate progress belongs in the display, without covering transport controls.
 fn loading_indicator(s: &mut Surface, rect: R, ink: &str, accent: &str, phase: f32, font: u16) {
     let line = (font + 8).min(rect.height);
@@ -521,7 +530,7 @@ pub(super) fn player_surface(
                                 size.min(analyzer_height - dy),
                             ),
                             if dy < (f32::from(analyzer_height) * level) as u16 {
-                                &accent
+                                led_ink(state, &accent, dy, analyzer_height)
                             } else if artwork.is_some() {
                                 &led_off
                             } else {
@@ -980,7 +989,7 @@ fn compact_surface(
                                 },
                                 size.min(bar_h - dy),
                             ),
-                            &accent,
+                            led_ink(state, &accent, bar_h - dy, analyzer_height),
                             1,
                         );
                     }

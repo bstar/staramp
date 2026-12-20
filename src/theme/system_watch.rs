@@ -85,6 +85,23 @@ mod tests {
     }
 
     #[test]
+    fn playtronics_uses_the_system_spectrum_only_for_leds() {
+        let mut watch = SystemThemeWatch::default();
+        let mut scheme = palette("#16181a");
+        scheme.name = Some("Playtronics".into());
+        let violet = Rgb::new(185, 160, 255);
+        let rose = Rgb::new(255, 147, 172);
+        scheme.colors.insert("base0e".into(), violet);
+        scheme.colors.insert("base08".into(), rose);
+        let theme = watch.update(Some(scheme.clone()), true).unwrap();
+        let leds = theme.led_ramp.unwrap();
+        assert_eq!((leds[0], leds[15]), (violet, rose));
+        assert_eq!(theme.vis_ramp[15], theme.fg);
+        scheme.name = Some("Other".into());
+        assert!(watch.update(Some(scheme), true).unwrap().led_ramp.is_none());
+    }
+
+    #[test]
     fn a_changed_system_palette_updates_the_player_colors() {
         let mut watch = SystemThemeWatch::default();
         let first = watch.update(Some(palette("#282828")), true).unwrap();

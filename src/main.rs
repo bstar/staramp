@@ -2442,6 +2442,13 @@ fn cmd_theme(cmd: ThemeCmd) -> Result<()> {
                 print!("\x1b[48;2;{};{};{}m  \x1b[0m", c.r, c.g, c.b);
             }
             println!();
+            if let Some(colors) = t.led_ramp {
+                print!("  LED ramp        ");
+                for c in colors {
+                    print!("\x1b[48;2;{};{};{}m  \x1b[0m", c.r, c.g, c.b);
+                }
+                println!();
+            }
             print!("  peak / grid     ");
             for c in [t.vis_peak_fg, t.vis_grid_fg] {
                 print!("\x1b[48;2;{};{};{}m  \x1b[0m", c.r, c.g, c.b);

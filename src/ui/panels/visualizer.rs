@@ -394,8 +394,12 @@ fn render_leds(area: Rect, buf: &mut Buffer, theme: &Theme, frame: &Frame, layou
             let colour = if row < lit {
                 // By row, not by level: LED n is always the same colour, which
                 // is exactly what VISCOLOR.TXT describes.
-                let idx = (row * 16 / led_rows.max(1)).min(15);
-                Some(rgb(theme.vis_ramp[idx]))
+                let idx = if theme.led_ramp.is_some() {
+                    row * 15 / (led_rows - 1)
+                } else {
+                    row * 16 / led_rows
+                };
+                Some(rgb(theme.led_ramp.as_ref().unwrap_or(&theme.vis_ramp)[idx]))
             } else if peak_row > 0 && row == peak_row.saturating_sub(1) {
                 Some(rgb(theme.vis_peak_fg))
             } else {
@@ -996,6 +1000,29 @@ mod render_tests {
                 assert_eq!(rung_colour(&theme, i, n), Color::Rgb(80, 80, 80));
             }
         }
+    }
+
+    #[test]
+    fn short_led_displays_reach_both_ends_of_the_spectrum() {
+        let mut theme = builtin::load("cosmic").unwrap();
+        let colors = builtin::load("winamp-classic").unwrap().vis_ramp;
+        theme.led_ramp = Some(colors);
+        let area = Rect::new(0, 0, 8, 3);
+        let mut buf = Buffer::empty(area);
+        render(
+            area,
+            &mut buf,
+            &theme,
+            VisMode::Leds,
+            &Frame {
+                bands: &[1.0; 8],
+                peaks: &[1.0; 8],
+                wave: &[],
+            },
+            BarLayout::default(),
+        );
+        assert_eq!(buf[(0, 2)].bg, rgb(colors[0]));
+        assert_eq!(buf[(0, 0)].fg, rgb(colors[15]));
     }
 
     #[test]

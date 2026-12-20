@@ -385,6 +385,12 @@ impl Rack<'_> {
             peaks: a.vis.meters.peaks().to_vec(),
             underruns,
             wave: a.vis.wave.clone(),
+            led_ramp: a
+                .look
+                .theme
+                .led_ramp
+                .filter(|_| a.vis.mode == VisMode::Leds)
+                .map(|colors| colors.map(|c| c.to_hex())),
             vis_mode: a.vis.mode,
             seek_style: a.look.seek_style,
             bars: a.vis.bars,

@@ -80,6 +80,7 @@ pub struct Theme {
     pub vis_bg: Rgb,
     pub vis_grid_fg: Rgb,
     pub vis_peak_fg: Rgb,
+    pub led_ramp: Option<[Rgb; 16]>,
     pub vis_ramp: [Rgb; 16],
     pub vis_osc: [Rgb; 5],
 }
@@ -140,6 +141,24 @@ impl Resolve for Theme {
             };
             std::array::from_fn(|i| v[i.min(v.len() - 1)])
         };
+
+        // Playtronics reserves the workspace accent for controls. Use the
+        // system palette's full spectrum for LED heights only.
+        let led_ramp = b16
+            .filter(|_| {
+                core.id == "system"
+                    && core.name.eq_ignore_ascii_case("playtronics")
+                    && vis.ramp.as_ref().is_none_or(|r| r.len() < 2)
+            })
+            .map(|b| {
+                let colors = ramp(
+                    &[
+                        b.base0E, b.base0D, b.base0C, b.base0B, b.base0A, b.base09, b.base08,
+                    ],
+                    16,
+                );
+                std::array::from_fn(|i| colors[i])
+            });
 
         let vis_peak = pick(vis.peak_fg, None, bg.best_contrast_against(&[fg, WHITE]));
         let vis_osc: [Rgb; 5] = {
@@ -221,6 +240,7 @@ impl Resolve for Theme {
             vis_bg: pick(vis.bg, None, bg),
             vis_grid_fg: pick(vis.grid_fg, b16.map(|b| b.base01), bg.mix(fg, 0.12)),
             vis_peak_fg: vis_peak,
+            led_ramp,
             vis_ramp,
             vis_osc,
 

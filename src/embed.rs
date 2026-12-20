@@ -1031,6 +1031,7 @@ fn render_state(
         peaks: meters.peaks().to_vec(),
         underruns: st.underruns.load(Relaxed),
         wave: look.wave.to_vec(),
+        led_ramp: None,
         vis_mode: look.styles.vis,
         seek_style: look.styles.seek,
         bars: crate::ui::panels::visualizer::BarLayout::sanitised(

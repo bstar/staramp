@@ -2650,7 +2650,8 @@ impl Controller for Rack<'_> {
         self.inset = pad * density;
         let w = v.width as u16 / density - 2 * pad;
         let h = v.height as u16 / density - 2 * pad;
-        let footer_y = h - font - 12;
+        let footer_height = 40u16.saturating_sub(pad).min(h);
+        let footer_y = h - footer_height;
         let import_banner = self.app.import_banner();
         let content_bottom = footer_y.saturating_sub(if import_banner.is_some() {
             font + 20
@@ -2886,12 +2887,12 @@ impl Controller for Rack<'_> {
                 right - BADGE_WIDTH,
                 self.inset + footer_y * density,
                 BADGE_SLOT,
-                (font + 12) * density,
+                footer_height * density,
             )
         };
         classic::label(
             &mut surface,
-            R::new(8, footer_y, 64, font + 12),
+            R::new(8, footer_y, 64, footer_height),
             "? help",
             &c.accent,
             font,
@@ -2906,7 +2907,7 @@ impl Controller for Rack<'_> {
             }
         );
         let theme_width = (theme.width() as u16 * advance).min(status_x.saturating_sub(104));
-        let theme_rect = R::new(88, footer_y, theme_width, font + 12);
+        let theme_rect = R::new(88, footer_y, theme_width, footer_height);
         classic::label(&mut surface, theme_rect, theme, &c.ink, font, false);
         surface.hits.push(HitRegion {
             rect: theme_rect,
@@ -2919,7 +2920,7 @@ impl Controller for Rack<'_> {
                 let width = SEPARATOR.width() as u16 * advance;
                 classic::label(
                     &mut surface,
-                    R::new(x, footer_y, width, font + 12),
+                    R::new(x, footer_y, width, footer_height),
                     SEPARATOR,
                     &c.dim,
                     font,
@@ -2943,7 +2944,7 @@ impl Controller for Rack<'_> {
             };
             classic::label(
                 &mut surface,
-                R::new(x, footer_y, width, font + 12),
+                R::new(x, footer_y, width, footer_height),
                 text,
                 &ink,
                 font,
@@ -2964,7 +2965,7 @@ impl Controller for Rack<'_> {
                     message_x,
                     footer_y,
                     status_x.saturating_sub(message_x + 16),
-                    font + 12,
+                    footer_height,
                 ),
                 status,
                 &c.dim,
@@ -2973,7 +2974,7 @@ impl Controller for Rack<'_> {
             );
         }
         surface.hits.push(HitRegion {
-            rect: R::new(0, footer_y, 72, font + 12),
+            rect: R::new(0, footer_y, 72, footer_height),
             action: "help".into(),
         });
         // Paint artwork into the same surface as the rack, before dialogs.
@@ -4569,7 +4570,7 @@ impl App {
             assert!(expanded_height > 260);
             assert_eq!(
                 start + i32::from(expanded_height),
-                (height / u32::from(rack.density)) as i32 - 32
+                (height / u32::from(rack.density)) as i32 - 48
             );
             assert_eq!(rack.max_offset, 0);
             rack.app.panels.eq = false;
@@ -4651,7 +4652,7 @@ impl App {
                 };
                 let scene = rack.scene(v);
                 assert_eq!(rack.density, density);
-                let footer = (height - 24) * density;
+                let footer = (height - 40) * density;
                 for node in &rack.surface.as_ref().unwrap().nodes {
                     let r = node.rect();
                     assert!(r.y + r.height <= footer || r.y >= footer);
@@ -4763,7 +4764,7 @@ impl App {
         for id in crate::theme::builtin::ids() {
             rack.app.look.theme = crate::theme::builtin::load(id).unwrap();
             for (name, width, height, columns, rows) in
-                [("full", 1400, 1200, 140, 60), ("compact", 900, 700, 90, 35)]
+                [("full", 1400, 1220, 140, 61), ("compact", 900, 700, 90, 35)]
             {
                 let v = Viewport {
                     width,
@@ -4816,7 +4817,7 @@ impl App {
                     let reference =
                         starcore::terminal_graphics::renderer::render_reference(&rack.scene(v))?;
                     rack.reference_colors = false;
-                    let body_height = height - 32;
+                    let body_height = height - 40;
                     assert!(
                         starcore::image::imageops::crop_imm(&image, 0, 0, width, body_height)
                             .to_image()
@@ -4831,7 +4832,7 @@ impl App {
                         "Winamp Classic diverged from the stacked-rack artwork at {width}x{height}"
                     );
                     assert!(
-                        !starcore::image::imageops::crop_imm(&image, 0, body_height, width, 32)
+                        !starcore::image::imageops::crop_imm(&image, 0, body_height, width, 40)
                             .to_image()
                             .pixels()
                             .any(|pixel| pixel.0[..3] == [0, 255, 0] && pixel.0[3] > 0),
@@ -4886,7 +4887,7 @@ impl App {
         rack.app.look.theme = crate::theme::builtin::load("winamp-classic").unwrap();
         let v2 = Viewport {
             width: 2736,
-            height: 1800,
+            height: 1832,
             columns: 171,
             rows: 56,
             generation: 0,

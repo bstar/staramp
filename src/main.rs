@@ -136,6 +136,9 @@ enum Command {
     #[cfg(feature = "native-window")]
     Native {
         target: Option<PathBuf>,
+        /// Register as the STAR/WM right or left panel on Wayland.
+        #[arg(long)]
+        dock: bool,
         /// Disable presentation-time interpolation.
         #[arg(long)]
         reduced_motion: bool,
@@ -411,6 +414,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "native-window")]
         Some(Command::Native {
             target,
+            dock,
             reduced_motion,
         }) => {
             anyhow::ensure!(
@@ -420,7 +424,14 @@ fn main() -> Result<()> {
             // Initialize WAL before the decoder and history worker race to open
             // the same new activity database on first launch.
             activity::ensure_store()?;
-            cmd_tui_mode(target, None, Presenter::Window { reduced_motion })
+            cmd_tui_mode(
+                target,
+                None,
+                Presenter::Window {
+                    reduced_motion,
+                    dock,
+                },
+            )
         }
         #[cfg(feature = "terminal-graphics")]
         Some(Command::Graphical { .. }) => unreachable!("handled before startup"),
@@ -1940,6 +1951,7 @@ enum Presenter<'a> {
     #[cfg(feature = "native-window")]
     Window {
         reduced_motion: bool,
+        dock: bool,
     },
 }
 impl Presenter<'_> {
@@ -1951,7 +1963,10 @@ impl Presenter<'_> {
             #[cfg(not(feature = "terminal-graphics"))]
             Self::Session(_) => unreachable!(),
             #[cfg(feature = "native-window")]
-            Self::Window { reduced_motion } => app.run_window(reduced_motion),
+            Self::Window {
+                reduced_motion,
+                dock,
+            } => app.run_window(reduced_motion, dock),
         }
     }
 }
@@ -2046,7 +2061,9 @@ fn cmd_tui_mode(
         };
     if items.is_empty() && playlists.is_empty() && matches!(presenter, Presenter::Cells) {
         if first_run {
-            println!("No playable tracks found. Try `staramp scan <music-directory>` or open a folder with `staramp ui <folder>`.");
+            println!(
+                "No playable tracks found. Try `staramp scan <music-directory>` or open a folder with `staramp ui <folder>`."
+            );
             return Ok(());
         }
         anyhow::bail!(

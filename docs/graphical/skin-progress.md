@@ -17,13 +17,32 @@ existing startup path. The original launch modes remain available. Click a
 title or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
 Activity and Playlist independently. The player retains its transport state
 and title while folded. Use `native --reduced-motion` to disable clock
-interpolation. The preview uses the existing desktop rack minimum size.
+interpolation. A regular window requests at least 736 pixels of width. The panel
+accepts widths down to 720 pixels, including the 729-pixel client area of a
+730-pixel Playtronics dock.
+
+Build a separate native launcher from the checkout on Linux. Keep the regular
+player command available for other sessions.
+
+```sh
+nix build .#graphics-runtime --out-link target/native-graphics-runtime
+nix develop -c cargo build --release --locked --features native-window --target-dir target/native-window
+ln -s "$PWD/scripts/run-native.sh" ~/.local/bin/staramp-native
+starwm msg dock staramp right --size 730 --run 'staramp-native --dock'
+```
+
+The dock command updates the saved launcher. If the old front end is already
+docked, undock it first with `starwm msg undock staramp`. Leave it running
+to retain playback. The new window uses the Wayland app ID
+`starwm.dock.staramp` only with `--dock`.
 
 The isolated render harness checks A → B → all folded → A, unchanged playback
 and EQ, and matching player-strip pixels at 1× and 2×. Headless X11 exercised
 generated PCM, seek and mirror reattachment. Headless Weston confirmed
-`staramp` as the Wayland app ID and a submitted buffer. Physical devices and
-production desktop integration remain unverified.
+`staramp` as the Wayland app ID and a submitted buffer. After the release
+build, run `python3 scripts/test-native-dock.py` on Linux with Sway, grim and
+wtype installed. It checks both Wayland app IDs and folds and restores the
+player in a private 729 × 2084 viewport with silent audio.
 
 ### Album import progress · October 31
 

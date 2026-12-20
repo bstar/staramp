@@ -46,7 +46,7 @@ base0F: "ff8585"
 }
 
 impl App {
-    pub fn run_window(&mut self, reduced_motion: bool) -> Result<()> {
+    pub fn run_window(&mut self, reduced_motion: bool, dock: bool) -> Result<()> {
         let events = EventLoop::new()?;
         let fx = crate::config::Config::load().unwrap_or_default().fx;
         let reduced_motion = reduced_motion || !fx.enabled || fx.reduced_motion;
@@ -65,6 +65,7 @@ impl App {
         rack.attached();
         let mut host = Host {
             rack,
+            dock,
             renderer: SceneRenderer::new(Backend::Cpu)?,
             surfaces: SurfaceOverlayRenderer::new("monospace"),
             display: None,
@@ -200,16 +201,22 @@ fn platform(error: impl std::fmt::Display) -> anyhow::Error {
 }
 
 impl Display {
-    fn new(events: &ActiveEventLoop) -> Result<Self> {
+    fn new(events: &ActiveEventLoop, dock: bool) -> Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("STAR/AMP")
             .with_inner_size(LogicalSize::new(836, 980))
-            .with_min_inner_size(LogicalSize::new(736, 380));
+            .with_min_inner_size(LogicalSize::new(if dock { 720 } else { 736 }, 380));
         #[cfg(target_os = "linux")]
         let attributes = {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            // Match packaging/staramp.desktop so the compositor can associate the window.
-            attributes.with_name("staramp", "staramp")
+            // STAR/WM attaches a panel on its first Wayland configure. Ordinary
+            // launches must keep the desktop file ID even when a panel exists.
+            let app_id = if dock {
+                "starwm.dock.staramp"
+            } else {
+                "staramp"
+            };
+            attributes.with_name(app_id, "staramp")
         };
         let window = Arc::new(events.create_window(attributes)?);
         let ctx = softbuffer::Context::new(window.clone()).map_err(platform)?;
@@ -265,6 +272,7 @@ impl Display {
 
 struct Host<'a> {
     rack: Rack<'a>,
+    dock: bool,
     display: Option<Display>,
     renderer: SceneRenderer,
     surfaces: SurfaceOverlayRenderer,
@@ -410,7 +418,7 @@ fn code(key: &Key) -> Option<String> {
 impl ApplicationHandler for Host<'_> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.display.is_none() {
-            match Display::new(events) {
+            match Display::new(events, self.dock) {
                 Ok(d) => self.display = Some(d),
                 Err(e) => {
                     self.error = Some(e);

@@ -300,6 +300,17 @@ pub(crate) struct PlayerSkin {
     disabled: std::collections::BTreeSet<&'static str>,
     glyphs: BTreeMap<(u16, &'static str), GlyphAsset>,
 }
+
+// Very low coverage pixels at rounded corners show up as isolated dots
+// when the terminal composites the panel over the rack background.
+fn trim_corner_fringe(image: &mut starcore::image::RgbaImage) {
+    for pixel in image.pixels_mut() {
+        if pixel[3] < 64 {
+            pixel.0 = [0; 4];
+        }
+    }
+}
+
 impl PlayerSkin {
     pub fn new() -> Result<Self> {
         let mut source = AssetCache::new(8_000_000);
@@ -308,7 +319,10 @@ impl PlayerSkin {
         }
         let mut glyphs = BTreeMap::new();
         for (density, name, png) in super::skin_assets::GLYPHS {
-            let pixels = starcore::image::load_from_memory(png)?.to_rgba8();
+            let mut pixels = starcore::image::load_from_memory(png)?.to_rgba8();
+            if *name == "focus-rounded" {
+                trim_corner_fringe(&mut pixels);
+            }
             let mut label_ink = BTreeMap::new();
             let mut readouts = BTreeMap::new();
             if *name == "minimal-labels" {
@@ -474,9 +488,12 @@ impl PlayerSkin {
             } else {
                 &roles
             };
-            let pixels = self
-                .source
-                .compose(24 * density, 24 * density, layers, sprite_roles)?;
+            let mut pixels =
+                self.source
+                    .compose(24 * density, 24 * density, layers, sprite_roles)?;
+            if name == "panel" {
+                trim_corner_fringe(&mut pixels);
+            }
             // encode_png does not thumbnail or resize these original assets.
             let (id, png) = starcore::terminal_graphics::assets::encode_skin(&pixels)?;
             let i = sprite.nine_slice.context("Missing slice metadata")?.insets;
@@ -897,6 +914,8 @@ impl native::PlayerArtwork for PlayerSkin {
                 insets: Some([6 * self.density; 4]),
                 tint: None,
             });
+        } else if !inset && !self.rigid {
+            self.paint(s, rect, "panel");
         } else {
             self.chrome
                 .frame_at_density(s, rect, inset, self.rigid, self.density);
@@ -1206,6 +1225,34 @@ mod tests {
                         .0,
                     expected
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_frames_keep_smooth_edges_without_faint_dots() {
+        let mut skin = PlayerSkin::new().unwrap();
+        let mut renderer =
+            starcore::terminal_graphics::renderer::SurfaceOverlayRenderer::new("monospace");
+        for density in [1, 2] {
+            skin.prepare(&palette(), density, false).unwrap();
+            for focused in [false, true] {
+                let mut surface = Surface::new(100, 80, "transparent".into());
+                let rect = PixelRect::new(0, 0, 100, 80);
+                skin.frame(&mut surface, rect, false);
+                if focused {
+                    skin.focus_outline(&mut surface, rect, "#82dfff");
+                }
+                let scale = u32::from(density);
+                let image = renderer
+                    .render(
+                        &starcore::image::RgbaImage::new(100 * scale, 80 * scale),
+                        &surface.at_density(density).unwrap(),
+                    )
+                    .unwrap();
+                assert_eq!(image.get_pixel(0, 0)[3], 0);
+                assert!(image.pixels().all(|p| p[3] == 0 || p[3] >= 64));
+                assert!(image.pixels().any(|p| (64..255).contains(&p[3])));
             }
         }
     }

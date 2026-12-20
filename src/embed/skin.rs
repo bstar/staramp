@@ -1293,6 +1293,61 @@ mod tests {
         }
     }
     #[test]
+    fn playtronics_leds_tile_a_fixed_checker_at_both_densities() {
+        let mut skin = PlayerSkin::new().unwrap();
+        let mut state = state();
+        state.vis_mode = VisMode::Leds;
+        state.led_ramp = Some(std::array::from_fn(|_| "#84d6ff".to_owned()));
+        for density in [1, 2] {
+            let surface = skin
+                .surface_at_density(
+                    820 * density,
+                    230 * density,
+                    GraphicsConfig {
+                        cell_width: 8 * density,
+                        cell_height: 16 * density,
+                    },
+                    &REFERENCE_PALETTE,
+                    &state,
+                    8,
+                    density,
+                )
+                .unwrap();
+            surface.validate().unwrap();
+            let rect = surface
+                .nodes
+                .iter()
+                .find_map(|node| match node {
+                    Primitive::Sprite {
+                        rect,
+                        tint: Some(tint),
+                        ..
+                    } if tint == "#84d6ff" => Some(rect),
+                    _ => None,
+                })
+                .unwrap();
+            let image =
+                starcore::terminal_graphics::renderer::SurfaceOverlayRenderer::new("monospace")
+                    .render(
+                        &starcore::image::RgbaImage::new(
+                            surface.width.into(),
+                            surface.height.into(),
+                        ),
+                        &surface,
+                    )
+                    .unwrap();
+            let x = u32::from(rect.x);
+            let y = u32::from(rect.y);
+            assert_eq!(image[(x, y)].0, [132, 214, 255, 255]);
+            assert_eq!(image[(x, y)], image[(x + 1, y + 1)]);
+            // Translucent samples pick up the display's background gradient.
+            for pixel in [image[(x + 1, y)], image[(x, y + 1)]] {
+                assert!((148..=175).contains(&pixel[2]));
+            }
+        }
+    }
+
+    #[test]
     fn led_segments_stay_fixed_as_levels_change_at_both_densities() {
         let mut skin = PlayerSkin::new().unwrap();
         let mut state = state();

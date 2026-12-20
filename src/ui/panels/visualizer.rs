@@ -368,6 +368,11 @@ fn render_leds(area: Rect, buf: &mut Buffer, theme: &Theme, frame: &Frame, layou
     let (bands, peaks) = (frame.bands, frame.peaks);
     let bg = rgb(theme.vis_bg);
     let led_rows = (area.height * 2) as usize;
+    // A terminal half-cell is the smallest addressable LED. Stagger the
+    // dimmer samples across bars so the pattern stays still as levels change.
+    let shaded = theme
+        .led_ramp
+        .map(|colors| colors.map(|c| c.mix(theme.vis_bg, 0.16)));
 
     if bands.is_empty() {
         return;
@@ -399,7 +404,12 @@ fn render_leds(area: Rect, buf: &mut Buffer, theme: &Theme, frame: &Frame, layou
                 } else {
                     row * 16 / led_rows
                 };
-                Some(rgb(theme.led_ramp.as_ref().unwrap_or(&theme.vis_ramp)[idx]))
+                let ramp = if (b + row) % 2 == 1 {
+                    shaded.as_ref()
+                } else {
+                    theme.led_ramp.as_ref()
+                };
+                Some(rgb(ramp.unwrap_or(&theme.vis_ramp)[idx]))
             } else if peak_row > 0 && row == peak_row.saturating_sub(1) {
                 Some(rgb(theme.vis_peak_fg))
             } else {
@@ -1022,7 +1032,10 @@ mod render_tests {
             BarLayout::default(),
         );
         assert_eq!(buf[(0, 2)].bg, rgb(colors[0]));
-        assert_eq!(buf[(0, 0)].fg, rgb(colors[15]));
+        let next = BarLayout::default().offset(1);
+        assert_eq!(buf[(next, 0)].fg, rgb(colors[15]));
+        assert_eq!(buf[(0, 0)].fg, rgb(colors[15].mix(theme.vis_bg, 0.16)));
+        assert_eq!(buf[(next, 2)].bg, rgb(colors[0].mix(theme.vis_bg, 0.16)));
     }
 
     #[test]

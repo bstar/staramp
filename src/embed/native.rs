@@ -134,13 +134,48 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn led_ink<'a>(state: &'a PlayerRenderState, accent: &'a str, row: u16, height: u16) -> &'a str {
+// A single tiled alpha mask keeps the pattern fixed within each segment.
+// Tinting it per row preserves the Playtronics gradient at any bar width.
+fn lit_segment(
+    s: &mut Surface,
+    rect: R,
+    state: &PlayerRenderState,
+    accent: &str,
+    row: u16,
+    height: u16,
+    radius: u16,
+) {
     if state.vis_mode == VisMode::Leds {
         if let Some(colors) = &state.led_ramp {
-            return &colors[(usize::from(row) * 16 / usize::from(height.max(1))).min(15)];
+            let ink = &colors[(usize::from(row) * 16 / usize::from(height.max(1))).min(15)];
+            #[cfg(feature = "terminal-graphics")]
+            {
+                static MASK: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+                let (id, png) = MASK.get_or_init(|| {
+                    let tile = starcore::image::RgbaImage::from_fn(2, 2, |x, y| {
+                        let alpha = if x == y { 255 } else { 148 };
+                        starcore::image::Rgba([255, 255, 255, alpha])
+                    });
+                    starcore::terminal_graphics::assets::encode_skin(&tile)
+                        .expect("fixed LED mask is a valid skin asset")
+                });
+                if !s.assets.contains_key(id) {
+                    s.assets.insert(id.clone(), Some(png.clone()));
+                }
+                s.nodes.push(Primitive::Sprite {
+                    rect,
+                    asset: id.clone(),
+                    source: R::new(0, 0, 2, 2),
+                    insets: Some([0; 4]),
+                    tint: Some(ink.clone()),
+                });
+            }
+            #[cfg(not(feature = "terminal-graphics"))]
+            s.fill(rect, ink, radius);
+            return;
         }
     }
-    accent
+    s.fill(rect, accent, radius);
 }
 
 /// Indeterminate progress belongs in the display, without covering transport controls.
@@ -528,28 +563,26 @@ pub(super) fn player_surface(
                     let size = 2;
                     let pitch = 3.max(usize::from(analyzer_height) / 32);
                     for dy in (0..analyzer_height).step_by(pitch) {
-                        s.fill(
-                            R::new(
-                                bx,
-                                analyzer_top + analyzer_height
-                                    - dy
-                                    - size.min(analyzer_height - dy),
-                                if state.vis_mode == VisMode::Dots {
-                                    2.min(step)
-                                } else {
-                                    step.saturating_sub(3).max(1)
-                                },
-                                size.min(analyzer_height - dy),
-                            ),
-                            if dy < (f32::from(analyzer_height) * level) as u16 {
-                                led_ink(state, &accent, dy, analyzer_height)
-                            } else if artwork.is_some() {
+                        let rect = R::new(
+                            bx,
+                            analyzer_top + analyzer_height - dy - size.min(analyzer_height - dy),
+                            if state.vis_mode == VisMode::Dots {
+                                2.min(step)
+                            } else {
+                                step.saturating_sub(3).max(1)
+                            },
+                            size.min(analyzer_height - dy),
+                        );
+                        if dy < (f32::from(analyzer_height) * level) as u16 {
+                            lit_segment(&mut s, rect, state, &accent, dy, analyzer_height, 0);
+                        } else {
+                            let off = if artwork.is_some() {
                                 &led_off
                             } else {
                                 &c.title
-                            },
-                            0,
-                        );
+                            };
+                            s.fill(rect, off, 0);
+                        }
                     }
                 } else {
                     s.fill(
@@ -990,7 +1023,8 @@ fn compact_surface(
                         4
                     };
                     for dy in (0..bar_h).step_by(6.max(usize::from(bar_h) / 32)) {
-                        s.fill(
+                        lit_segment(
+                            &mut s,
                             R::new(
                                 bx,
                                 analyzer_top + analyzer_height - bar_h + dy,
@@ -1001,7 +1035,10 @@ fn compact_surface(
                                 },
                                 size.min(bar_h - dy),
                             ),
-                            led_ink(state, &accent, bar_h - dy, analyzer_height),
+                            state,
+                            &accent,
+                            bar_h - dy,
+                            analyzer_height,
                             1,
                         );
                     }

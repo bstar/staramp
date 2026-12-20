@@ -389,7 +389,6 @@ impl Rack<'_> {
                 .look
                 .theme
                 .led_ramp
-                .filter(|_| a.vis.mode == VisMode::Leds)
                 .map(|colors| colors.map(|c| c.to_hex())),
             vis_mode: a.vis.mode,
             seek_style: a.look.seek_style,
@@ -839,6 +838,10 @@ impl Rack<'_> {
             rect: plot,
             action: "eq-plot".into(),
         });
+        let band_ink = |i: usize| {
+            let last = e.active().stages.len().saturating_sub(1).max(1);
+            self.spectrum_ink(i * 15 / last, &c.accent)
+        };
         for (i, stage) in e.active().stages.iter().enumerate() {
             if let Filter::Biquad { frequency, .. } = stage.filter {
                 let cx = plot.x
@@ -856,14 +859,11 @@ impl Rack<'_> {
                     size,
                     size,
                 );
-                s.fill(r, if stage.enabled { &c.accent } else { &c.dim }, size / 2);
+                let band = band_ink(i);
+                s.fill(r, if stage.enabled { &band } else { &c.dim }, size / 2);
                 s.nodes.push(Primitive::Border {
                     rect: r,
-                    color: if i == e.stage {
-                        c.ink.clone()
-                    } else {
-                        c.accent.clone()
-                    },
+                    color: if i == e.stage { c.ink.clone() } else { band },
                     radius: size / 2,
                 });
                 classic::label(
@@ -900,7 +900,7 @@ impl Rack<'_> {
                     filter_caption(&stage.filter),
                     if stage.enabled { "" } else { " · BYPASS" }
                 ),
-                &c.accent,
+                &band_ink(e.stage),
                 font,
                 true,
             );
@@ -1017,6 +1017,15 @@ impl Rack<'_> {
 
         s
     }
+    fn spectrum_ink(&self, index: usize, fallback: &str) -> String {
+        self.app
+            .look
+            .theme
+            .led_ramp
+            .map(|colors| colors[index].to_hex())
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
     fn album(&self, w: u16, c: &Colors, font: u16) -> Surface {
         let mut s = self.window(w, LEDGER_HEIGHT, c, "ALBUM", font);
         let cloud = self.app.cloud.heard();
@@ -1071,7 +1080,7 @@ impl Rack<'_> {
             &mut s,
             R::new(x, 50, text_width, 28),
             title,
-            &c.accent,
+            &self.spectrum_ink(0, &c.accent),
             16,
             true,
         );
@@ -1202,7 +1211,7 @@ impl Rack<'_> {
                 &mut s,
                 R::new(left, 226, column - 12, 18),
                 heading,
-                &c.dim,
+                &self.spectrum_ink([10, 8, 0][i], &c.dim),
                 9,
                 false,
             );
@@ -1293,11 +1302,12 @@ impl Rack<'_> {
         .enumerate()
         {
             let x = 16 + i as u16 * column;
+            let active_ink = self.spectrum_ink(8, &c.accent);
             classic::label(
                 &mut s,
                 R::new(x, 42, column - 10, 18),
                 heading,
-                &c.dim,
+                &self.spectrum_ink([10, 8, 0][i], &c.dim),
                 9,
                 true,
             );
@@ -1305,7 +1315,7 @@ impl Rack<'_> {
                 &mut s,
                 R::new(x, 61, column - 10, 22),
                 status,
-                if enabled { &c.accent } else { &c.dim },
+                if enabled { &active_ink } else { &c.dim },
                 11,
                 false,
             );
@@ -1382,7 +1392,7 @@ impl Rack<'_> {
             let color = if row.errors > 0 {
                 native::hex(self.palette().error)
             } else if state == "playing" {
-                c.accent.clone()
+                self.spectrum_ink(8, &c.accent)
             } else if matches!(state.as_str(), "queued" | "partial") {
                 crate::embed::skin::tone(&self.palette(), "#d7b579", true)
             } else {
@@ -1431,6 +1441,7 @@ impl Rack<'_> {
         s
     }
     fn playlist(&mut self, w: u16, h: u16, c: &Colors, font: u16) -> Surface {
+        let playing_ink = self.spectrum_ink(8, &c.accent);
         let playlist_colors = Colors {
             inset: if self.palette() == crate::embed::skin::SILVER_PALETTE {
                 crate::embed::skin::colors(&crate::embed::skin::REFERENCE_PALETTE).inset
@@ -1670,7 +1681,7 @@ impl Rack<'_> {
                     &mut s,
                     R::new(title_x, r.y, title_w, row_h),
                     title.clone(),
-                    if *playing { &c.accent } else { &c.ink },
+                    if *playing { &playing_ink } else { &c.ink },
                     row_font,
                     true,
                 );
@@ -1733,7 +1744,7 @@ impl Rack<'_> {
                 let ink = if item.unplayable {
                     &c.dim
                 } else if active {
-                    &c.accent
+                    &playing_ink
                 } else {
                     &c.ink
                 };
@@ -4594,6 +4605,19 @@ impl App {
                 }
             }
         };
+        let system = crate::theme::builtin::resolve_named("system").0;
+        if system.led_ramp.is_some() {
+            rack.app.look.theme = system;
+            let scene = rack.scene(Viewport {
+                width: 820,
+                height: 1460,
+                columns: 82,
+                rows: 73,
+                generation: 0,
+            });
+            starcore::terminal_graphics::renderer::render_reference(&scene)?
+                .save(output.join("playtronics.png"))?;
+        }
         for id in crate::theme::builtin::ids() {
             rack.app.look.theme = crate::theme::builtin::load(id).unwrap();
             for (name, width, height, columns, rows) in

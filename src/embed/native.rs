@@ -347,6 +347,18 @@ pub(super) fn player_surface(
         c.inset = hex(inset);
     }
     let accent = c.accent.clone();
+    let ink = |i: usize| {
+        state
+            .led_ramp
+            .as_ref()
+            .map_or(accent.as_str(), |r| r[i].as_str())
+    };
+    let clock_ink = ink(8);
+    let status_ink = match state.state {
+        PlayState::Paused => ink(10),
+        PlayState::Playing => ink(8),
+        PlayState::Stopped => &accent,
+    };
     let header_ink = super::skin_palette::tone(palette, "#bbc6d5", true);
     let led_off = super::skin_palette::inactive_led(palette);
     let fg = c.ink.clone();
@@ -404,7 +416,7 @@ pub(super) fn player_surface(
     let clock_w = 174.min(w / 3);
     let clock_h = 54.min(display_h.saturating_sub(40));
     if let Some(art) = artwork {
-        art.clock(&mut s, [28, 58], &clock(state.position), &accent);
+        art.clock(&mut s, [28, 58], &clock(state.position), clock_ink);
     } else {
         classic::clock(
             &mut s,
@@ -415,7 +427,7 @@ pub(super) fn player_surface(
                 clock_h,
             ),
             &clock(state.position),
-            &accent,
+            clock_ink,
         );
     }
     classic::label(
@@ -430,7 +442,7 @@ pub(super) fn player_surface(
                 PlayState::Stopped => "STOP",
             }
         },
-        &accent,
+        status_ink,
         m.font.saturating_sub(2).max(1),
         true,
     );
@@ -582,7 +594,7 @@ pub(super) fn player_surface(
         &mut s,
         R::new(x, display_y + display_h - header * 2, width, header),
         &state.title,
-        &accent,
+        ink(0),
         if artwork.is_some() { 13 } else { m.font },
         false,
     );
@@ -815,7 +827,7 @@ pub(super) fn player_surface(
                 (f32::from(volume.width) * state.volume.clamp(0., 1.)) as u16,
                 3,
             ),
-            &accent,
+            ink(10),
             0,
         );
         s.hits.push(HitRegion {

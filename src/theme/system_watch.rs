@@ -85,6 +85,25 @@ mod tests {
     }
 
     #[test]
+    fn playtronics_raises_the_rack_but_keeps_the_original_eq_plot() {
+        let mut watch = SystemThemeWatch::default();
+        let mut scheme = palette("#16181a");
+        scheme.name = Some("Playtronics".into());
+        let slate = Rgb::new(39, 43, 47);
+        scheme.colors.insert("base02".into(), slate);
+        let theme = watch.update(Some(scheme.clone()), true).unwrap();
+        assert_eq!(theme.bg, slate);
+        assert_eq!(theme.panel_bg, slate);
+        assert!(theme.header_bg.luminance() > slate.luminance());
+        assert!(theme.row_selected_bg.luminance() > theme.header_bg.luminance());
+        assert_eq!(theme.eq_plot_bg, Some(Rgb::new(22, 24, 26).darken(0.06)));
+        scheme.name = Some("Other".into());
+        let other = watch.update(Some(scheme), true).unwrap();
+        assert_eq!(other.bg, Rgb::new(22, 24, 26));
+        assert!(other.eq_plot_bg.is_none());
+    }
+
+    #[test]
     fn playtronics_leds_get_brighter_without_changing_the_ui_spectrum() {
         let mut watch = SystemThemeWatch::default();
         let mut scheme = palette("#16181a");

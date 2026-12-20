@@ -61,6 +61,7 @@ pub struct Theme {
     pub eq_slider_thumb: Rgb,
     pub eq_slider_fill_pos: Rgb,
     pub eq_slider_fill_neg: Rgb,
+    pub eq_plot_bg: Option<Rgb>,
     pub eq_zero_line: Rgb,
     pub eq_band_label: Rgb,
     pub eq_band_value: Rgb,
@@ -96,7 +97,24 @@ impl Deref for Theme {
 
 impl Resolve for Theme {
     fn resolve(f: &ThemeFile) -> Self {
-        let core = starcore::theme::Theme::resolve(f);
+        let playtronics = f
+            .base16
+            .filter(|_| f.meta.id == "system" && f.meta.name.eq_ignore_ascii_case("playtronics"));
+        // Use the desktop's raised slate as the rack surface. Resolve the
+        // dependent roles against it so borders, text and controls stay legible.
+        let core = if let Some(b) = playtronics {
+            let mut rack = f.clone();
+            let slate = *rack.app.bg.get_or_insert(b.base02);
+            let header = slate.mix(b.base05, 0.04);
+            rack.panel.header_bg.get_or_insert(header);
+            rack.chrome.titlebar_active_bg.get_or_insert(header);
+            rack.row
+                .selected_bg
+                .get_or_insert(slate.mix(b.base05, 0.14));
+            starcore::theme::Theme::resolve(&rack)
+        } else {
+            starcore::theme::Theme::resolve(f)
+        };
 
         // The player's own tables, out of the bag of tables the core does not
         // read. A malformed one is treated as absent rather than fatal: the
@@ -143,12 +161,8 @@ impl Resolve for Theme {
             std::array::from_fn(|i| v[i.min(v.len() - 1)])
         };
 
-        let spectrum: Option<[Rgb; 16]> = b16
-            .filter(|_| {
-                core.id == "system"
-                    && core.name.eq_ignore_ascii_case("playtronics")
-                    && vis.ramp.as_ref().is_none_or(|r| r.len() < 2)
-            })
+        let spectrum: Option<[Rgb; 16]> = playtronics
+            .filter(|_| vis.ramp.as_ref().is_none_or(|r| r.len() < 2))
             .map(|b| {
                 let colors = ramp(
                     &[
@@ -215,6 +229,8 @@ impl Resolve for Theme {
             ),
             eq_slider_fill_pos: pick(eq.slider_fill_pos, None, ok),
             eq_slider_fill_neg: pick(eq.slider_fill_neg, b16.map(|b| b.base09), warn),
+            // Preserve the original recessed graph against the lighter controls.
+            eq_plot_bg: playtronics.map(|b| b.base00.darken(0.06)),
             eq_zero_line: pick(eq.zero_line, None, bg.mix(fg, 0.30)),
             eq_band_label: pick(eq.band_label, None, dim),
             eq_band_value: pick(eq.band_value, None, accent),

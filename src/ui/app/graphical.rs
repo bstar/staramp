@@ -803,8 +803,14 @@ impl Rack<'_> {
         });
         let plot = R::new(55, 86, w.saturating_sub(410).max(80), 132);
         self.frame(&mut s, R::new(22, 78, plot.width + 44, 167), c, 0, true);
-        s.fill(R::new(24, 80, plot.width + 40, 163), &c.inset, 0);
-        let well = crate::theme::color::Rgb::parse_hex(&c.inset).unwrap();
+        let well = self
+            .app
+            .look
+            .theme
+            .eq_plot_bg
+            .unwrap_or_else(|| crate::theme::color::Rgb::parse_hex(&c.inset).unwrap());
+        let plot_bg = well.to_hex();
+        s.fill(R::new(24, 80, plot.width + 40, 163), &plot_bg, 0);
         let green = crate::theme::color::Rgb::parse_hex(&c.accent).unwrap();
         let grid = well.mix(green, 0.12).to_hex();
         let zero = well.mix(green, 0.28).to_hex();
@@ -933,7 +939,7 @@ impl Rack<'_> {
                     &mut s,
                     R::new(r.x + 4, r.y, size - 4, size),
                     e.band_number(i).to_string(),
-                    &c.inset,
+                    &plot_bg,
                     10,
                     true,
                 );

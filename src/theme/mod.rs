@@ -100,11 +100,11 @@ impl Resolve for Theme {
         let playtronics = f
             .base16
             .filter(|_| f.meta.id == "system" && f.meta.name.eq_ignore_ascii_case("playtronics"));
-        // Use the desktop's raised slate as the rack surface. Resolve the
+        // Use the desktop's dark panel slate as the rack surface. Resolve the
         // dependent roles against it so borders, text and controls stay legible.
         let core = if let Some(b) = playtronics {
             let mut rack = f.clone();
-            let slate = *rack.app.bg.get_or_insert(b.base02);
+            let slate = *rack.app.bg.get_or_insert(b.base01);
             let header = slate.mix(b.base05, 0.04);
             rack.panel.header_bg.get_or_insert(header);
             rack.chrome.titlebar_active_bg.get_or_insert(header);

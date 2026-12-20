@@ -396,6 +396,26 @@ impl PlayerSkin {
                 }
             }
             let (id, png) = starcore::terminal_graphics::assets::encode_skin(&pixels)?;
+            if *name == "clock-on" {
+                // Keep the LED checker anchored to each digit across atlas
+                // columns and subpixel variants, even as the time changes.
+                let scale = u32::from(*density);
+                for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+                    if !(x / scale % 35 + y / scale).is_multiple_of(2) {
+                        pixel[3] = (u16::from(pixel[3]) * 148 / 255) as u8;
+                    }
+                }
+                let (id, png) = starcore::terminal_graphics::assets::encode_skin(&pixels)?;
+                glyphs.insert(
+                    (*density, "clock-dithered"),
+                    GlyphAsset {
+                        id,
+                        png,
+                        label_ink: BTreeMap::new(),
+                        readouts: BTreeMap::new(),
+                    },
+                );
+            }
             glyphs.insert(
                 (*density, *name),
                 GlyphAsset {
@@ -836,7 +856,7 @@ impl native::PlayerArtwork for PlayerSkin {
         let _ = centered;
         self.button_label(s, rect, text, color)
     }
-    fn clock(&self, s: &mut Surface, origin: [u16; 2], value: &str, color: &str) {
+    fn clock(&self, s: &mut Surface, origin: [u16; 2], value: &str, color: &str, dither: bool) {
         let p = self.palette.expect("prepared skin palette");
         let inactive = starcore::theme::color::Rgb::new(p.bg[0], p.bg[1], p.bg[2])
             .mix(
@@ -872,7 +892,13 @@ impl native::PlayerArtwork for PlayerSkin {
             let rect = PixelRect::new(x, origin[1], width, 54);
             let source = PixelRect::new(index * 35, (offset % 10) * 54, width, 54);
             self.glyph(s, rect, "clock-off", source, &inactive);
-            self.glyph(s, rect, "clock-on", source, color);
+            self.glyph(
+                s,
+                rect,
+                if dither { "clock-dithered" } else { "clock-on" },
+                source,
+                color,
+            );
             offset += advance;
         }
     }
@@ -1376,6 +1402,11 @@ mod tests {
                 )
                 .unwrap();
             surface.validate().unwrap();
+            let clock = &skin.glyphs[&(density, "clock-dithered")].id;
+            assert!(surface
+                .nodes
+                .iter()
+                .any(|node| matches!(node, Primitive::Sprite { asset, .. } if asset == clock)));
             let rect = surface
                 .nodes
                 .iter()

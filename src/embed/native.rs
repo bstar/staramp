@@ -354,7 +354,7 @@ pub(super) trait PlayerArtwork {
     fn display(&self, s: &mut Surface, rect: R, flip: bool);
     fn button(&self, s: &mut Surface, rect: R, action: &str, active: bool);
     fn button_ink(&self, action: &str, active: bool) -> String;
-    fn clock(&self, s: &mut Surface, origin: [u16; 2], value: &str, color: &str);
+    fn clock(&self, s: &mut Surface, origin: [u16; 2], value: &str, color: &str, dither: bool);
     fn transport_icon(&self, s: &mut Surface, rect: R, action: &str, active: bool);
 }
 
@@ -468,7 +468,13 @@ pub(super) fn player_surface(
     let clock_w = 174.min(w / 3);
     let clock_h = 54.min(display_h.saturating_sub(40));
     if let Some(art) = artwork {
-        art.clock(&mut s, [28, 58], &clock(state.position), &clock_ink);
+        art.clock(
+            &mut s,
+            [28, 58],
+            &clock(state.position),
+            &clock_ink,
+            state.led_ramp.is_some(),
+        );
     } else {
         classic::clock(
             &mut s,

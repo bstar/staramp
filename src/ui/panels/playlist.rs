@@ -469,8 +469,8 @@ fn render_section(
         return;
     }
     let rule = Style::default().fg(rgb(t.divider));
-    let name_style = Style::default().fg(rgb(t.led_ramp.map_or(t.row_meta_fg, |r| r[12])));
-    let count_style = Style::default().fg(rgb(t.led_ramp.map_or(t.dim, |r| r[5])));
+    let name_style = Style::default().fg(rgb(t.spectrum.map_or(t.row_meta_fg, |r| r[12])));
+    let count_style = Style::default().fg(rgb(t.spectrum.map_or(t.dim, |r| r[5])));
 
     buf.set_string(x, y, " ".repeat(avail), Style::default());
 
@@ -767,7 +767,7 @@ impl<'a> Widget for PlaylistView<'a> {
                 part(if is_tagged {
                     t.row_marked_fg
                 } else {
-                    t.led_ramp.map_or(t.row_index_fg, |r| r[3])
+                    t.spectrum.map_or(t.row_index_fg, |r| r[3])
                 }),
             );
             x += head.chars().count() as u16;
@@ -788,7 +788,7 @@ impl<'a> Widget for PlaylistView<'a> {
                     x,
                     y,
                     &album_idx,
-                    part(t.led_ramp.map_or(t.row_index_fg, |r| r[10])),
+                    part(t.spectrum.map_or(t.row_index_fg, |r| r[10])),
                 );
                 x += album_idx.chars().count() as u16;
             }
@@ -796,7 +796,7 @@ impl<'a> Widget for PlaylistView<'a> {
             x += 1;
             buf.set_string(x, y, &body, style);
             if plain && !item.unplayable && !is_tagged && item.title.is_some() {
-                if let (Some(colors), Some(artist)) = (&t.led_ramp, &item.artist) {
+                if let (Some(colors), Some(artist)) = (&t.spectrum, &item.artist) {
                     if body.starts_with(artist) {
                         buf.set_string(x, y, artist, part(colors[0]));
                     }
@@ -807,7 +807,7 @@ impl<'a> Widget for PlaylistView<'a> {
                 x,
                 y,
                 &tail,
-                part(t.led_ramp.map_or(t.row_duration_fg, |r| r[5])),
+                part(t.spectrum.map_or(t.row_duration_fg, |r| r[5])),
             );
         }
 

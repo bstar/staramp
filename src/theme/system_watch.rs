@@ -85,17 +85,31 @@ mod tests {
     }
 
     #[test]
-    fn playtronics_uses_the_system_spectrum_only_for_leds() {
+    fn playtronics_leds_get_brighter_without_changing_the_ui_spectrum() {
         let mut watch = SystemThemeWatch::default();
         let mut scheme = palette("#16181a");
         scheme.name = Some("Playtronics".into());
         let violet = Rgb::new(185, 160, 255);
         let rose = Rgb::new(255, 147, 172);
-        scheme.colors.insert("base0e".into(), violet);
-        scheme.colors.insert("base08".into(), rose);
+        // Exercise the actual Playtronics transitions, including amber to rose.
+        for (key, color) in [
+            ("base08", rose),
+            ("base09", Rgb::new(255, 195, 153)),
+            ("base0a", Rgb::new(255, 193, 108)),
+            ("base0b", Rgb::new(99, 217, 176)),
+            ("base0c", Rgb::new(131, 220, 213)),
+            ("base0d", Rgb::new(132, 214, 255)),
+            ("base0e", violet),
+        ] {
+            scheme.colors.insert(key.into(), color);
+        }
         let theme = watch.update(Some(scheme.clone()), true).unwrap();
         let leds = theme.led_ramp.unwrap();
-        assert_eq!((leds[0], leds[15]), (violet, rose));
+        let ui = theme.spectrum.unwrap();
+        assert_eq!((ui[0], ui[15]), (violet, rose));
+        assert!(leds[0].luminance() < violet.luminance());
+        assert!(leds[15].luminance() > rose.luminance());
+        assert!(leds.windows(2).all(|w| w[0].luminance() < w[1].luminance()));
         assert_eq!(theme.vis_ramp[15], theme.fg);
         scheme.name = Some("Other".into());
         assert!(watch.update(Some(scheme), true).unwrap().led_ramp.is_none());

@@ -1590,6 +1590,7 @@ mod tests {
             peaks: (0..64).map(|i| 0.95 - i as f32 / 85.).collect(),
             underruns: 0,
             wave: (0..256).map(|i| (i as f32 / 12.).sin() * 0.6).collect(),
+            spectrum: None,
             led_ramp: None,
             vis_mode: VisMode::Peaks,
             seek_style: SeekStyle::default(),

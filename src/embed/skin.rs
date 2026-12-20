@@ -1005,6 +1005,7 @@ mod tests {
             peaks: vec![0.6; 56],
             underruns: 0,
             wave: vec![0.; 128],
+            spectrum: None,
             led_ramp: None,
             vis_mode: VisMode::Bars,
             seek_style: SeekStyle::default(),

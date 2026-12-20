@@ -349,14 +349,14 @@ pub(super) fn player_surface(
     let accent = c.accent.clone();
     let ink = |i: usize| {
         state
-            .led_ramp
-            .as_ref()
-            .map_or(accent.as_str(), |r| r[i].as_str())
+            .spectrum
+            .map_or_else(|| accent.clone(), |r| r[i].to_hex())
     };
     let clock_ink = ink(8);
+    let volume_ink = ink(10);
     let status_ink = match state.state {
-        PlayState::Paused => ink(10),
-        PlayState::Playing => ink(8),
+        PlayState::Paused => &volume_ink,
+        PlayState::Playing => &clock_ink,
         PlayState::Stopped => &accent,
     };
     let header_ink = super::skin_palette::tone(palette, "#bbc6d5", true);
@@ -416,7 +416,7 @@ pub(super) fn player_surface(
     let clock_w = 174.min(w / 3);
     let clock_h = 54.min(display_h.saturating_sub(40));
     if let Some(art) = artwork {
-        art.clock(&mut s, [28, 58], &clock(state.position), clock_ink);
+        art.clock(&mut s, [28, 58], &clock(state.position), &clock_ink);
     } else {
         classic::clock(
             &mut s,
@@ -427,7 +427,7 @@ pub(super) fn player_surface(
                 clock_h,
             ),
             &clock(state.position),
-            clock_ink,
+            &clock_ink,
         );
     }
     classic::label(
@@ -594,7 +594,7 @@ pub(super) fn player_surface(
         &mut s,
         R::new(x, display_y + display_h - header * 2, width, header),
         &state.title,
-        ink(0),
+        &ink(0),
         if artwork.is_some() { 13 } else { m.font },
         false,
     );
@@ -827,7 +827,7 @@ pub(super) fn player_surface(
                 (f32::from(volume.width) * state.volume.clamp(0., 1.)) as u16,
                 3,
             ),
-            ink(10),
+            &volume_ink,
             0,
         );
         s.hits.push(HitRegion {

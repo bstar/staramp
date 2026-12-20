@@ -447,6 +447,7 @@ impl Rack<'_> {
             peaks: a.vis.meters.peaks().to_vec(),
             underruns,
             wave: a.vis.wave.clone(),
+            spectrum: a.look.theme.spectrum,
             led_ramp: a
                 .look
                 .theme
@@ -1083,7 +1084,7 @@ impl Rack<'_> {
         self.app
             .look
             .theme
-            .led_ramp
+            .spectrum
             .map(|colors| colors[index].to_hex())
             .unwrap_or_else(|| fallback.to_owned())
     }
@@ -1179,7 +1180,7 @@ impl Rack<'_> {
             detail.and_then(|d| d.codec.clone()).unwrap_or_default()
         };
         let tech = R::new(x, 144, text_width, 22);
-        if let Some(colors) = self.app.look.theme.led_ramp {
+        if let Some(colors) = self.app.look.theme.spectrum {
             // Keep each measurement's color stable when the source omits fields.
             let mut left = x;
             let end = x + text_width;
@@ -1538,7 +1539,7 @@ impl Rack<'_> {
     }
     fn playlist(&mut self, w: u16, h: u16, c: &Colors, font: u16) -> Surface {
         let playing_ink = self.spectrum_ink(8, &c.accent);
-        let spectrum = self.app.look.theme.led_ramp;
+        let spectrum = self.app.look.theme.spectrum;
         let artist_ink = self.spectrum_ink(0, &c.ink);
         let album_ink = self.spectrum_ink(12, &c.ink);
         let count_ink = self.spectrum_ink(5, &c.dim);
@@ -4738,7 +4739,7 @@ impl App {
             }
         };
         let system = crate::theme::builtin::resolve_named("system").0;
-        if system.led_ramp.is_some() {
+        if system.spectrum.is_some() {
             rack.app.look.theme = system;
             let bitrate = &rack.app.player.state.bitrate_kbps;
             let previous = bitrate.swap(1411, Relaxed);

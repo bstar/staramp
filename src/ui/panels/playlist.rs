@@ -469,8 +469,8 @@ fn render_section(
         return;
     }
     let rule = Style::default().fg(rgb(t.divider));
-    let name_style = Style::default().fg(rgb(t.row_meta_fg));
-    let count_style = Style::default().fg(rgb(t.dim));
+    let name_style = Style::default().fg(rgb(t.led_ramp.map_or(t.row_meta_fg, |r| r[12])));
+    let count_style = Style::default().fg(rgb(t.led_ramp.map_or(t.dim, |r| r[5])));
 
     buf.set_string(x, y, " ".repeat(avail), Style::default());
 
@@ -767,7 +767,7 @@ impl<'a> Widget for PlaylistView<'a> {
                 part(if is_tagged {
                     t.row_marked_fg
                 } else {
-                    t.row_index_fg
+                    t.led_ramp.map_or(t.row_index_fg, |r| r[3])
                 }),
             );
             x += head.chars().count() as u16;
@@ -784,14 +784,31 @@ impl<'a> Widget for PlaylistView<'a> {
                 buf.set_string(x, y, "│", separator_style);
                 x += 1;
                 let album_idx = format!(" {album_idx:>5}");
-                buf.set_string(x, y, &album_idx, part(t.row_index_fg));
+                buf.set_string(
+                    x,
+                    y,
+                    &album_idx,
+                    part(t.led_ramp.map_or(t.row_index_fg, |r| r[10])),
+                );
                 x += album_idx.chars().count() as u16;
             }
             buf.set_string(x, y, " ", style);
             x += 1;
             buf.set_string(x, y, &body, style);
+            if plain && !item.unplayable && !is_tagged && item.title.is_some() {
+                if let (Some(colors), Some(artist)) = (&t.led_ramp, &item.artist) {
+                    if body.starts_with(artist) {
+                        buf.set_string(x, y, artist, part(colors[0]));
+                    }
+                }
+            }
             x += name_w as u16;
-            buf.set_string(x, y, &tail, part(t.row_duration_fg));
+            buf.set_string(
+                x,
+                y,
+                &tail,
+                part(t.led_ramp.map_or(t.row_duration_fg, |r| r[5])),
+            );
         }
 
         // One scrollbar, on the border -- the same thumb every panel with a

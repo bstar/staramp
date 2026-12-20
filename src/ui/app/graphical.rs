@@ -1116,14 +1116,47 @@ impl Rack<'_> {
         } else {
             detail.and_then(|d| d.codec.clone()).unwrap_or_default()
         };
-        classic::label(
-            &mut s,
-            R::new(x, 144, text_width, 22),
-            format,
-            &c.ink,
-            11,
-            false,
-        );
+        let tech = R::new(x, 144, text_width, 22);
+        if let Some(colors) = self.app.look.theme.led_ramp {
+            // Keep each measurement's color stable when the source omits fields.
+            let mut left = x;
+            let end = x + text_width;
+            for (i, field) in format.split(" · ").enumerate() {
+                let slot = match field {
+                    "mono" | "stereo" => 15,
+                    _ if field.ends_with(" kbps") => 10,
+                    _ if field.ends_with(" kHz") => 3,
+                    _ if field.ends_with("-bit") || field == "float" => 0,
+                    _ => 8,
+                };
+                if i > 0 {
+                    if end.saturating_sub(left) < 28 {
+                        break;
+                    }
+                    classic::label(
+                        &mut s,
+                        R::new(left + 7, tech.y, 7, 22),
+                        "·",
+                        &c.dim,
+                        11,
+                        false,
+                    );
+                    left += 21;
+                }
+                let width = (field.width() * 7).min(usize::from(end - left)) as u16;
+                classic::label(
+                    &mut s,
+                    R::new(left, tech.y, width, 22),
+                    field,
+                    &colors[slot].to_hex(),
+                    11,
+                    false,
+                );
+                left += width;
+            }
+        } else {
+            classic::label(&mut s, tech, format, &c.ink, 11, false);
+        }
         // The larger artwork owns the left column; its selector slides beside
         // it instead of consuming space below the image and the facts row.
         for (left, caption, action) in [(x, "‹", "cover-prev"), (x + 123, "›", "cover-next")] {
@@ -1442,6 +1475,10 @@ impl Rack<'_> {
     }
     fn playlist(&mut self, w: u16, h: u16, c: &Colors, font: u16) -> Surface {
         let playing_ink = self.spectrum_ink(8, &c.accent);
+        let spectrum = self.app.look.theme.led_ramp;
+        let artist_ink = self.spectrum_ink(0, &c.ink);
+        let album_ink = self.spectrum_ink(12, &c.ink);
+        let count_ink = self.spectrum_ink(5, &c.dim);
         let playlist_colors = Colors {
             inset: if self.palette() == crate::embed::skin::SILVER_PALETTE {
                 crate::embed::skin::colors(&crate::embed::skin::REFERENCE_PALETTE).inset
@@ -1681,7 +1718,7 @@ impl Rack<'_> {
                     &mut s,
                     R::new(title_x, r.y, title_w, row_h),
                     title.clone(),
-                    if *playing { &playing_ink } else { &c.ink },
+                    if *playing { &playing_ink } else { &album_ink },
                     row_font,
                     true,
                 );
@@ -1696,7 +1733,7 @@ impl Rack<'_> {
                     &mut s,
                     R::new(count_x, r.y, count_w, row_h),
                     count,
-                    &c.dim,
+                    &count_ink,
                     row_font,
                     false,
                 );
@@ -1748,9 +1785,11 @@ impl Rack<'_> {
                 } else {
                     &c.ink
                 };
-                let column_ink = |silver_ink: &str| -> String {
+                let column_ink = |silver_ink: &str, slot: usize| -> String {
                     if active || item.unplayable {
                         ink.clone()
+                    } else if let Some(colors) = spectrum {
+                        colors[slot].to_hex()
                     } else if silver {
                         silver_ink.into()
                     } else if selected {
@@ -1778,7 +1817,7 @@ impl Rack<'_> {
                     &mut s,
                     R::new(x + 14, r.y, index_width, row_h),
                     format!("{:>4}{}", i + 1, if marked.contains(i) { '+' } else { '.' }),
-                    &column_ink("#9daec4"),
+                    &column_ink("#9daec4", 3),
                     row_font,
                     active,
                 );
@@ -1790,17 +1829,40 @@ impl Rack<'_> {
                         &mut s,
                         R::new(name_x, r.y, 42, row_h),
                         format!("{:>5}", rows.album_index(*i, item)),
-                        &column_ink("#b8b09f"),
+                        &column_ink("#b8b09f", 10),
                         row_font,
                         active,
                     );
                     name_x += 52;
                 }
                 let duration_x = r.x + r.width - 62;
+                let available = duration_x.saturating_sub(name_x + 10);
+                let name = match (&item.artist, &item.title) {
+                    (Some(artist), Some(title))
+                        if spectrum.is_some() && available >= 240 && !artist.is_empty() =>
+                    {
+                        let width = available / 3;
+                        classic::label(
+                            &mut s,
+                            R::new(name_x, r.y, width - 10, row_h),
+                            artist,
+                            if active || item.unplayable {
+                                ink
+                            } else {
+                                &artist_ink
+                            },
+                            row_font,
+                            active,
+                        );
+                        name_x += width;
+                        title.clone()
+                    }
+                    _ => playlist::track_name(item),
+                };
                 classic::label(
                     &mut s,
                     R::new(name_x, r.y, duration_x.saturating_sub(name_x + 10), row_h),
-                    playlist::track_name(item),
+                    name,
                     ink,
                     row_font,
                     active,
@@ -1811,7 +1873,7 @@ impl Rack<'_> {
                     item.duration_secs
                         .map(|seconds| crate::ui::digits::clock(seconds as f64))
                         .unwrap_or_else(|| "-:--".into()),
-                    &column_ink("#95acb5"),
+                    &column_ink("#95acb5", 5),
                     row_font,
                     active,
                 );
@@ -4615,6 +4677,8 @@ impl App {
         let system = crate::theme::builtin::resolve_named("system").0;
         if system.led_ramp.is_some() {
             rack.app.look.theme = system;
+            let bitrate = &rack.app.player.state.bitrate_kbps;
+            let previous = bitrate.swap(1411, Relaxed);
             let scene = rack.scene(Viewport {
                 width: 820,
                 height: 1460,
@@ -4624,6 +4688,7 @@ impl App {
             });
             starcore::terminal_graphics::renderer::render_reference(&scene)?
                 .save(output.join("playtronics.png"))?;
+            rack.app.player.state.bitrate_kbps.store(previous, Relaxed);
         }
         for id in crate::theme::builtin::ids() {
             rack.app.look.theme = crate::theme::builtin::load(id).unwrap();

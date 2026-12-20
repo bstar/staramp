@@ -40,6 +40,8 @@ startunes = { git = "https://github.com/bstar/startunes", rev = "7378e8485fae80b
 
 # CLI
 clap = { version = "4", features = ["derive"] }
+winit = { version = "0.30.13", optional = true }
+softbuffer = { version = "0.4.8", optional = true, default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 
 # Errors
 anyhow = "1"
@@ -217,6 +219,7 @@ opt-level = 2
 # ---------------------------------------------------------------------------
 
 [features]
+native-window = ["terminal-graphics", "dep:winit", "dep:softbuffer"]
 default = ["terminal-graphics", "gpu-renderer"]
 terminal-graphics = ["starcore/terminal-graphics", "starcore/media"]
 gpu-renderer = ["terminal-graphics", "starcore/gpu-renderer"]

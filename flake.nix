@@ -146,9 +146,14 @@
         gpuLibs = pkgsFor: pkgsFor.lib.optionals pkgsFor.stdenv.hostPlatform.isLinux [
           pkgsFor.vulkan-loader pkgsFor.libGL
         ];
+        # winit and softbuffer load these at runtime rather than link time.
+        displayLibs = pkgsFor: gpuLibs pkgsFor ++ pkgsFor.lib.optionals
+          pkgsFor.stdenv.hostPlatform.isLinux (with pkgsFor; [
+            wayland libxkbcommon libx11 libxcursor libxrandr libxi libxcb
+          ]);
         graphicsRuntime = pkgsFor: pkgsFor.buildEnv {
           name = "staramp-graphics-runtime";
-          paths = gpuLibs pkgsFor ++ [ pkgsFor.mesa ];
+          paths = displayLibs pkgsFor ++ [ pkgsFor.mesa ];
           pathsToLink = [ "/lib" "/share/vulkan/icd.d" ];
         };
         buildTools = with pkgs; [ pkg-config clang ];
@@ -166,6 +171,7 @@
             version = cargoToml.package.version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
+            buildFeatures = pkgsFor.lib.optional pkgsFor.stdenv.hostPlatform.isLinux "native-window";
             # starcore comes from a git tag rather than from crates.io, and
             # `cargoLock.lockFile` alone cannot fetch it: nix wants a hash for
             # every source it downloads. Two ways to give it one.
@@ -207,7 +213,7 @@
               test -f ${alsaPlugins pkgsFor}/lib/alsa-lib/libasound_module_pcm_pulse.so
               wrapProgram $out/bin/staramp \
                 --set-default ALSA_PLUGIN_DIR ${alsaPlugins pkgsFor}/lib/alsa-lib \
-                --prefix LD_LIBRARY_PATH : ${pkgsFor.lib.makeLibraryPath (gpuLibs pkgsFor)}
+                --prefix LD_LIBRARY_PATH : ${pkgsFor.lib.makeLibraryPath (displayLibs pkgsFor)}
             '';
 
             meta = with pkgsFor.lib; {
@@ -285,7 +291,7 @@
           '';
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           ALSA_PLUGIN_DIR = "${alsaPlugins pkgs}/lib/alsa-lib";
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (gpuLibs pkgs);
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (displayLibs pkgs);
         });
       });
 }

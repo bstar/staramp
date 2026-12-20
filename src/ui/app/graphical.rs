@@ -4045,7 +4045,9 @@ impl App {
         // Resume is a native, wrapped choice dialog, sharing the existing
         // acceptance/decline actions. A detached player keeps this check silent.
         {
+            rack.app.edit.words = "Hellfire".into();
             let mut saved = rack.app.snapshot().expect("fixture session");
+            rack.app.edit.words.clear();
             saved.artist = "Black Sabbath".into();
             saved.title = "Wasp/Behind the Wall of Sleep/Bassically/N.I.B. — a complete medley title that must stay readable instead of being clipped into a terminal row".into();
             saved.playlist_name = "queue".into();
@@ -4170,6 +4172,11 @@ impl App {
             press_button(&mut rack, "resume:accept", 0);
             assert!(rack.app.over.resume.is_none());
             assert!(rack.app.queue.folded.contains("first record"));
+            assert_eq!(rack.app.filter_query(), "Hellfire");
+            rack.app.prepare_playlist_rows();
+            assert_eq!(rack.app.queue.matched_count, 1);
+            rack.app.edit.words.clear();
+            rack.app.filter_changed();
             assert!((rack.app.player.volume() - 0.42).abs() < 0.001);
             assert_eq!(rack.app.current_uri().as_deref(), Some(saved.uri.as_str()));
             rack.scene(rack.viewport);

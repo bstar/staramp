@@ -32,6 +32,9 @@ pub struct Session {
     /// it is where you were looking, not what was playing.
     #[serde(default)]
     pub cursor: usize,
+    /// The submitted playlist filter, excluding any unfinished edit.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub filter: String,
     /// Records folded shut in the playlist, by album title, lower case.
     ///
     /// The title alone, without the artist that only ever exists to separate
@@ -207,6 +210,7 @@ mod tests {
             repeat: "All".into(),
             volume: 0.8,
             cursor: 41,
+            filter: String::new(),
             folded: Vec::new(),
             album_order: Vec::new(),
             journey_order: Vec::new(),
@@ -293,9 +297,11 @@ mod tests {
     #[test]
     fn round_trips_through_toml() {
         let mut s = sample();
+        s.filter = "Spandau Ballet".into();
         s.journey_preset = "wander".into();
         s.journey_tracks = vec!["seed.flac".into(), "related.flac".into()];
         let back: Session = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.filter, s.filter);
         assert_eq!(back.uri, s.uri);
         assert_eq!(back.index, s.index);
         assert!((back.position - s.position).abs() < 1e-6);
@@ -339,6 +345,7 @@ saved_at = 1700000000
         assert!(s.journey_order.is_empty());
         assert!(s.journey_preset.is_empty());
         assert_eq!(s.cursor, 0);
+        assert!(s.filter.is_empty());
     }
 
     #[test]

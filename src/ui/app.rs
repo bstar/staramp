@@ -992,6 +992,7 @@ mod tests {
             repeat: "Off".into(),
             volume: 1.0,
             cursor: 0,
+            filter: String::new(),
             folded: Vec::new(),
             album_order: Vec::new(),
             journey_order: Vec::new(),
@@ -3826,6 +3827,9 @@ impl App {
         // The view comes back with the music. Folding is remembered by album
         // title, so it lands on the same records even if the playlist has been
         // edited since -- which is the whole reason it is not stored by row.
+        self.edit.typing = None;
+        self.edit.words.clone_from(&s.filter);
+        self.edit.gen = self.edit.gen.wrapping_add(1);
         self.queue.folded = s.folded.iter().map(|t| t.to_lowercase()).collect();
         self.queue.fold_gen = self.queue.fold_gen.wrapping_add(1);
         if !s.album_order.is_empty() {
@@ -3925,6 +3929,7 @@ impl App {
             repeat: repeat.to_string(),
             volume: self.player.volume(),
             cursor: self.queue.cursor,
+            filter: self.edit.words.clone(),
             album_order: q_manual,
             journey_order: q_journey,
             journey_source_hash: q_journey_source_hash,

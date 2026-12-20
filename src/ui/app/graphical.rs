@@ -1375,7 +1375,8 @@ impl Rack<'_> {
         s.hits.insert(
             0,
             HitRegion {
-                rect: R::new(0, 0, w, LEDGER_HEIGHT),
+                // Leave the title strip to fold_module's collapse/expand hit.
+                rect: R::new(0, 32, w, LEDGER_HEIGHT - 32),
                 action: "activity-body".into(),
             },
         );
@@ -5151,6 +5152,21 @@ impl App {
                 modifiers: 0,
             });
         }
+        // Exercise the actual header hit, including the Activity scroll region.
+        let original_focus = rack.app.panels.focus;
+        rack.app.panels.focus = Focus::History;
+        for folded in [true, false] {
+            rack.scene(v);
+            press_button(&mut rack, "fold:activity", 0);
+            assert_eq!(rack.folded.contains("activity"), folded);
+            rack.scene(v);
+            let surface = rack.surface.as_ref().unwrap();
+            assert_eq!(
+                surface.hits.iter().any(|h| h.action == "activity-body"),
+                !folded
+            );
+        }
+        rack.app.panels.focus = original_focus;
         // Footer clicks cycle once without first focusing the pane underneath,
         // including wraparound and switching out of reference palette mode.
         {

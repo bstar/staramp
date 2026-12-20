@@ -1547,9 +1547,17 @@ mod tests {
     fn a_desktop_wears_amps_own_theme_for_it() {
         for chrome in Chrome::ALL {
             let theme = crate::theme::builtin::load(chrome.theme()).unwrap();
-            assert_eq!(super::palette(*chrome), Palette::for_chrome(&theme), "{}", chrome.id());
+            assert_eq!(
+                super::palette(*chrome),
+                Palette::for_chrome(&theme),
+                "{}",
+                chrome.id()
+            );
         }
-        assert_ne!(super::palette(Chrome::Warp).bg, super::palette(Chrome::Nextstep).bg);
+        assert_ne!(
+            super::palette(Chrome::Warp).bg,
+            super::palette(Chrome::Nextstep).bg
+        );
     }
     use crate::embed::render::PlayerRenderState;
     use crate::ui::panels::player::SeekStyle;
@@ -1683,7 +1691,10 @@ mod tests {
                     || h.rect.y >= r.y + r.height
                     || h.rect.y + h.rect.height <= r.y
             }));
-            assert_eq!(crate::embed::native::hit_test(&s, r.x + 4, r.y + 4, 1.), None);
+            assert_eq!(
+                crate::embed::native::hit_test(&s, r.x + 4, r.y + 4, 1.),
+                None
+            );
         }
     }
 

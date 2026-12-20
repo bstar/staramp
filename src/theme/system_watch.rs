@@ -166,7 +166,10 @@ mod tests {
         assert_eq!(watch.update_desktop("nextstep").unwrap().id, "nextstep");
         // Off the desktop, a palette takes over again.
         assert!(watch.update(Some(palette("#282828")), true).is_some());
-        assert!(watch.update_desktop("amiga").is_none(), "no such theme: keep the last");
+        assert!(
+            watch.update_desktop("amiga").is_none(),
+            "no such theme: keep the last"
+        );
     }
 
     #[test]

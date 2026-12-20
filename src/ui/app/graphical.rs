@@ -135,10 +135,9 @@ fn cover_raster(image: &starcore::image::RgbaImage, key: &CoverKey) -> starcore:
         .min((u32::from(bounds.height) - 2 * border) as f32 / image.height() as f32);
     let width = (image.width() as f32 * ratio).round().max(1.) as u32;
     let height = (image.height() as f32 * ratio).round().max(1.) as u32;
-    let x = u32::from(bounds.x) + (u32::from(bounds.width) - width) / 2;
-    let y = u32::from(bounds.y) + (u32::from(bounds.height) - height) / 2;
     let mut canvas = RgbaImage::new(key.canvas[0], key.canvas[1]);
-    let well = RgbaImage::from_fn(u32::from(bounds.width), u32::from(bounds.height), |_, y| {
+    let background = color(&key.background);
+    let panel_color = |y: u32| {
         if key.silver_gradient {
             let shade = crate::embed::skin::silver_panel_color(
                 ALBUM_COVER_Y + y as u16 / (key.border / 2),
@@ -146,31 +145,94 @@ fn cover_raster(image: &starcore::image::RgbaImage, key: &CoverKey) -> starcore:
             );
             Rgba([shade.r, shade.g, shade.b, 255])
         } else {
-            color(&key.background)
+            background
         }
+    };
+    // Fit first, then round the artwork itself, leaving any letterboxing intact.
+    // Both edges share a corner center so the outline stays evenly thick.
+    let mut well = RgbaImage::from_fn(u32::from(bounds.width), u32::from(bounds.height), |_, y| {
+        panel_color(y)
     });
-    imageops::overlay(&mut canvas, &well, i64::from(bounds.x), i64::from(bounds.y));
-    let outline =
-        RgbaImage::from_pixel(width + 2 * border, height + 2 * border, color(&key.outline));
-    imageops::overlay(
-        &mut canvas,
-        &outline,
-        i64::from(x - border),
-        i64::from(y - border),
-    );
+    let outer_w = width + 2 * border;
+    let outer_h = height + 2 * border;
+    let left = (u32::from(bounds.width) - outer_w) / 2;
+    let top = (u32::from(bounds.height) - outer_h) / 2;
+    let radius = width.min(height) as f32 / 16.0 + border as f32;
+    let outline = color(&key.outline);
     let image = imageops::resize(image, width, height, imageops::FilterType::Triangle);
-    // Transparent artwork composites onto the pane color, not the outline.
-    let backdrop = imageops::crop_imm(
-        &well,
-        x - u32::from(bounds.x),
-        y - u32::from(bounds.y),
-        width,
-        height,
-    )
-    .to_image();
-    imageops::overlay(&mut canvas, &backdrop, i64::from(x), i64::from(y));
-    imageops::overlay(&mut canvas, &image, i64::from(x), i64::from(y));
+    // Composite transparent pixels over the actual panel, including Silver's gradient.
+    imageops::overlay(
+        &mut well,
+        &image,
+        i64::from(left + border),
+        i64::from(top + border),
+    );
+    for dy in 0..outer_h {
+        for dx in 0..outer_w {
+            let edge_x = dx.min(outer_w - 1 - dx) as f32 + 0.5;
+            let edge_y = dy.min(outer_h - 1 - dy) as f32 + 0.5;
+            if edge_x.min(edge_y) >= radius {
+                continue;
+            }
+            let distance = (radius - edge_x).max(0.).hypot((radius - edge_y).max(0.));
+            let coverage = radius + 0.5 - distance;
+            let art = (coverage - border as f32).clamp(0., 1.);
+            let frame = coverage.clamp(0., 1.) - art;
+            let panel = 1. - art - frame;
+            let pixel = well.get_pixel_mut(left + dx, top + dy);
+            let bg = panel_color(top + dy);
+            for channel in 0..3 {
+                pixel[channel] = (art * f32::from(pixel[channel])
+                    + frame * f32::from(outline[channel])
+                    + panel * f32::from(bg[channel]))
+                .round() as u8;
+            }
+        }
+    }
+    imageops::overlay(&mut canvas, &well, i64::from(bounds.x), i64::from(bounds.y));
     canvas
+}
+
+#[test]
+fn rounded_covers_follow_the_fitted_edges_at_both_densities() {
+    use starcore::image::{Rgba, RgbaImage};
+    let art = Rgba([200, 100, 50, 255]);
+    let panel = Rgba([16, 16, 16, 255]);
+    let outline = Rgba([128, 128, 128, 255]);
+    for density in [1u16, 2] {
+        let side = ALBUM_COVER * density;
+        let key = CoverKey {
+            serial: 1,
+            canvas: [u32::from(side) + 6, u32::from(side) + 10],
+            bounds: R::new(3, 5, side, side),
+            border: 2 * density,
+            background: "#101010".into(),
+            silver_gradient: false,
+            outline: "#808080".into(),
+        };
+        for (w, h) in [(1, 1), (2, 1), (1, 2)] {
+            let raster = cover_raster(&RgbaImage::from_pixel(w, h, art), &key);
+            let d = u32::from(density);
+            let cx = 3 + 80 * d;
+            let cy = 5 + 80 * d;
+            let half_w = 78 * d * w / w.max(h);
+            let half_h = 78 * d * h / w.max(h);
+            let left = cx - half_w - 2 * d;
+            let top = cy - half_h - 2 * d;
+            assert_eq!(raster[(0, 0)][3], 0);
+            assert_eq!(raster[(left, top)], panel);
+            assert_eq!(raster[(left, cy)], outline);
+            assert_eq!(raster[(cx, top)], outline);
+            assert_eq!(raster[(cx - half_w, cy)], art);
+            assert_eq!(raster[(cx, cy - half_h)], art);
+            let corner = raster[(cx - half_w, cy - half_h)];
+            assert_ne!(corner, art);
+            assert_eq!(corner, raster[(cx + half_w - 1, cy + half_h - 1)]);
+            assert!(raster
+                .pixels()
+                .any(|p| p[0] > panel[0] && p[0] < outline[0]));
+        }
+    }
 }
 
 // Pointer-relative parameters avoid jumping from a band's own gain to the

@@ -333,6 +333,7 @@ pub(super) trait PlayerArtwork {
     ) -> bool;
     fn cached_bar(&self, s: &mut Surface, rect: R, texture: SeekTexture);
     fn frame(&self, s: &mut Surface, rect: R, inset: bool);
+    fn display(&self, s: &mut Surface, rect: R, flip: bool);
     fn button(&self, s: &mut Surface, rect: R, action: &str, active: bool);
     fn button_ink(&self, action: &str, active: bool) -> String;
     fn clock(&self, s: &mut Surface, origin: [u16; 2], value: &str, color: &str);
@@ -440,14 +441,12 @@ pub(super) fn player_surface(
     let seek_y = controls_y - header - 4;
     let display_y = 43;
     let display_h = seek_y.saturating_sub(display_y + if artwork.is_some() { 6 } else { 8 });
-    player_frame(
-        artwork,
-        &mut s,
-        R::new(pad, display_y, w - pad * 2, display_h),
-        &c,
-        0,
-        true,
-    );
+    let display = R::new(pad, display_y, w - pad * 2, display_h);
+    if let Some(art) = artwork {
+        art.display(&mut s, display, state.spectrum.is_some());
+    } else {
+        classic::frame(&mut s, display, &c, 0, true);
+    }
     let clock_w = 174.min(w / 3);
     let clock_h = 54.min(display_h.saturating_sub(40));
     if let Some(art) = artwork {

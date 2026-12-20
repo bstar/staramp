@@ -134,7 +134,7 @@ fn silver_panel(s: &mut Surface, rect: PixelRect, rigid: bool) {
 
 /// Give wide instrument displays a recessed glass surface. The original
 /// bitmap bevel remains at the outside; all shading sits behind the content.
-fn display_relief(s: &mut Surface, rect: PixelRect, palette: &Palette) {
+fn display_relief(s: &mut Surface, rect: PixelRect, palette: &Palette, flip: bool) {
     if rect.width < 320 || rect.height < 64 {
         return;
     }
@@ -144,6 +144,15 @@ fn display_relief(s: &mut Surface, rect: PixelRect, palette: &Palette) {
     let accent = Rgb::new(palette.accent[0], palette.accent[1], palette.accent[2]);
     let black = Rgb::new(0, 0, 0);
     let inner = PixelRect::new(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4);
+    // Reflect the glass layers together, preserving the LED and text positions.
+    let y = |row: u16, height: u16| {
+        inner.y
+            + if flip {
+                inner.height - row - height
+            } else {
+                row
+            }
+    };
     let shade = |row: u16| {
         let t = f64::from(row) / f64::from(inner.height - 1);
         let glow = (1. - (2. * t - 1.).powi(2)) * 0.045;
@@ -154,20 +163,16 @@ fn display_relief(s: &mut Surface, rect: PixelRect, palette: &Palette) {
     // pixels and is scaled with the rest of the original-density artwork.
     let step = inner.height.div_ceil(64);
     for row in (0..inner.height).step_by(usize::from(step)) {
+        let height = step.min(inner.height - row);
         s.fill(
-            PixelRect::new(
-                inner.x,
-                inner.y + row,
-                inner.width,
-                step.min(inner.height - row),
-            ),
+            PixelRect::new(inner.x, y(row, height), inner.width, height),
             &shade(row).to_hex(),
             0,
         );
     }
     for row in (2..inner.height).step_by(usize::from(step.max(4))) {
         s.fill(
-            PixelRect::new(inner.x, inner.y + row, inner.width, 1),
+            PixelRect::new(inner.x, y(row, 1), inner.width, 1),
             &shade(row).mix(black, 0.06).to_hex(),
             0,
         );
@@ -181,7 +186,7 @@ fn display_relief(s: &mut Surface, rect: PixelRect, palette: &Palette) {
             0,
         );
         s.fill(
-            PixelRect::new(inner.x, inner.y + edge, inner.width, 1),
+            PixelRect::new(inner.x, y(edge, 1), inner.width, 1),
             &shadow,
             0,
         );
@@ -190,7 +195,7 @@ fn display_relief(s: &mut Surface, rect: PixelRect, palette: &Palette) {
         .mix(Rgb::parse_hex(&c.highlight).unwrap(), 0.20)
         .to_hex();
     s.fill(
-        PixelRect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+        PixelRect::new(inner.x, y(inner.height - 1, 1), inner.width, 1),
         &lip,
         0,
     );
@@ -871,6 +876,11 @@ impl native::PlayerArtwork for PlayerSkin {
             &self.button_ink(action, active),
         );
     }
+    fn display(&self, s: &mut Surface, rect: PixelRect, flip: bool) {
+        self.chrome
+            .frame_at_density(s, rect, true, self.rigid, self.density);
+        display_relief(s, rect, &self.palette.expect("prepared skin palette"), flip);
+    }
     fn frame(&self, s: &mut Surface, rect: PixelRect, inset: bool) {
         if !inset && self.palette == Some(SILVER_PALETTE) {
             let name = if self.rigid {
@@ -892,7 +902,12 @@ impl native::PlayerArtwork for PlayerSkin {
                 .frame_at_density(s, rect, inset, self.rigid, self.density);
         }
         if inset {
-            display_relief(s, rect, &self.palette.expect("prepared skin palette"));
+            display_relief(
+                s,
+                rect,
+                &self.palette.expect("prepared skin palette"),
+                false,
+            );
         } else if self.palette == Some(SILVER_PALETTE) {
             silver_panel(s, rect, self.rigid);
         }

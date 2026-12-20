@@ -271,7 +271,7 @@ h fg Some(Rgb(73, 186, 200)) bg Some(Rgb(27, 27, 27)) mods BOLD
   ║  Open track actions                                                       Right-click track  ║  
   ║  Switch graphical and terminal presentation                                              F9  ║  
   ║  Refresh missing graphics                                                            Ctrl+L  ║  
-  ║  Collapse or expand a graphical panel                                    Panel fold control  ║  
+  ║  Collapse or expand a graphical panel                                           Panel title  ║  
   ║  Play a remote library over SSH                                                              ║  
   ║  Index a music folder                                                                        ║  
   ║› Read shortcut notation                                                                      ║  

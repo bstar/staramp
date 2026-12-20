@@ -752,7 +752,6 @@ impl Rack<'_> {
         if !folded {
             self.source_switch(surface, w, &c);
         }
-        Self::fold_mark(surface, folded, &c.dim);
         surface.hits.push(HitRegion {
             rect: R::new(7, 7, 154, 24),
             action: "fold:player".into(),
@@ -767,16 +766,6 @@ impl Rack<'_> {
         player_h
     }
 
-    fn fold_mark(s: &mut Surface, folded: bool, ink: &str) {
-        for i in 0..4 {
-            let r = if folded {
-                R::new(9 + i, 15 + i, 1, 7 - 2 * i)
-            } else {
-                R::new(8 + i, 17 + i, 7 - 2 * i, 1)
-            };
-            s.fill(r, ink, 0);
-        }
-    }
     fn fold_module(&self, mut s: Surface, name: &str, c: &Colors) -> Surface {
         let folded = self.folded.contains(name);
         if folded {
@@ -797,7 +786,6 @@ impl Rack<'_> {
             }
             s.nodes.extend(header);
         }
-        Self::fold_mark(&mut s, folded, &c.dim);
         // Header controls sit on top of the foldable title strip. Hits are
         // resolved back to front, just like the painted controls.
         s.hits.insert(

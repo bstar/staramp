@@ -132,6 +132,14 @@ enum ScrobbleCmd {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open a local native rack window without a terminal presenter.
+    #[cfg(feature = "native-window")]
+    Native {
+        target: Option<PathBuf>,
+        /// Disable presentation-time interpolation.
+        #[arg(long)]
+        reduced_motion: bool,
+    },
     #[cfg(feature = "terminal-graphics")]
     #[command(hide = true)]
     RenderRack { output: PathBuf },
@@ -395,11 +403,25 @@ fn main() -> Result<()> {
         {
             return cmd_import_mode(staging, quarantine, Some(&name));
         }
-        return cmd_tui_mode(cli.directory, Some("off".into()), Some(&name));
+        return cmd_tui_mode(cli.directory, Some("off".into()), Presenter::Session(&name));
     }
     match cli.command {
         #[cfg(feature = "terminal-graphics")]
         Some(Command::RenderRack { output }) => ui::app::App::render_rack_references(&output),
+        #[cfg(feature = "native-window")]
+        Some(Command::Native {
+            target,
+            reduced_motion,
+        }) => {
+            anyhow::ensure!(
+                cli.ssh.is_none() && !cli.cells,
+                "native windows are local only"
+            );
+            // Initialize WAL before the decoder and history worker race to open
+            // the same new activity database on first launch.
+            activity::ensure_store()?;
+            cmd_tui_mode(target, None, Presenter::Window { reduced_motion })
+        }
         #[cfg(feature = "terminal-graphics")]
         Some(Command::Graphical { .. }) => unreachable!("handled before startup"),
         Some(Command::Embed { .. }) => unreachable!("handled before startup"),
@@ -1908,13 +1930,36 @@ fn cmd_art(cmd: ArtCmd) -> Result<()> {
 }
 
 fn cmd_tui(target: Option<PathBuf>, graphics_override: Option<String>) -> Result<()> {
-    cmd_tui_mode(target, graphics_override, None)
+    cmd_tui_mode(target, graphics_override, Presenter::Cells)
+}
+
+#[derive(Clone, Copy)]
+enum Presenter<'a> {
+    Cells,
+    Session(&'a str),
+    #[cfg(feature = "native-window")]
+    Window {
+        reduced_motion: bool,
+    },
+}
+impl Presenter<'_> {
+    fn run(self, app: &mut ui::app::App) -> Result<()> {
+        match self {
+            Self::Cells => app.run(),
+            #[cfg(feature = "terminal-graphics")]
+            Self::Session(name) => app.run_graphical(name),
+            #[cfg(not(feature = "terminal-graphics"))]
+            Self::Session(_) => unreachable!(),
+            #[cfg(feature = "native-window")]
+            Self::Window { reduced_motion } => app.run_window(reduced_motion),
+        }
+    }
 }
 
 fn cmd_tui_mode(
     target: Option<PathBuf>,
     graphics_override: Option<String>,
-    native_session: Option<&str>,
+    presenter: Presenter<'_>,
 ) -> Result<()> {
     let mut cfg = config::Config::load().unwrap_or_default();
 
@@ -1922,7 +1967,11 @@ fn cmd_tui_mode(
     // means writing a query and reading the answer off stdin, and once the app
     // has the keyboard that answer arrives as keystrokes.
     let graphics_mode = graphics_override.as_deref().unwrap_or(&cfg.ui.graphics);
-    let graphics = ui::graphics::probe_if_tty(ui::graphics::Mode::parse(graphics_mode));
+    let graphics = if matches!(presenter, Presenter::Cells) {
+        ui::graphics::probe_if_tty(ui::graphics::Mode::parse(graphics_mode))
+    } else {
+        ui::graphics::Graphics::disabled()
+    };
     let buttons = ui::graphics::Buttons::parse(&cfg.ui.buttons);
     ui::graphics::log_capabilities(&graphics, buttons);
 
@@ -1957,18 +2006,14 @@ fn cmd_tui_mode(
         if let Some(t) = target.as_ref().filter(|t| t.is_file()) {
             app.ask_about(t.clone());
         }
-        #[cfg(feature = "terminal-graphics")]
-        if let Some(name) = native_session {
-            return app.run_graphical(name);
-        }
-        return app.run();
+        return presenter.run(&mut app);
     }
 
     // A fresh install has no index to open read-only. Ask for the library
     // before starting the player, and leave a non-interactive launch with
     // actionable instructions instead of a SQLite error.
     let index = index_path()?;
-    let first_run = native_session.is_none() && target.is_none() && !index.exists();
+    let first_run = matches!(presenter, Presenter::Cells) && target.is_none() && !index.exists();
     if first_run {
         if !first_run_setup(&cfg)? {
             return Ok(());
@@ -1986,19 +2031,20 @@ fn cmd_tui_mode(
         _ => Vec::new(),
     };
 
-    let (root, items) = if native_session.is_some() && target.is_none() && !index.exists() {
-        // The graphical player can open its Library and Playlist controls
-        // before the first scan. Do not hide errors from an existing index.
-        (
-            cfg.library_root
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("/")),
-            Vec::new(),
-        )
-    } else {
-        build_queue(&cfg, target.as_deref(), &index)?
-    };
-    if items.is_empty() && playlists.is_empty() && native_session.is_none() {
+    let (root, items) =
+        if !matches!(presenter, Presenter::Cells) && target.is_none() && !index.exists() {
+            // The graphical player can open its Library and Playlist controls
+            // before the first scan. Do not hide errors from an existing index.
+            (
+                cfg.library_root
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("/")),
+                Vec::new(),
+            )
+        } else {
+            build_queue(&cfg, target.as_deref(), &index)?
+        };
+    if items.is_empty() && playlists.is_empty() && matches!(presenter, Presenter::Cells) {
         if first_run {
             println!("No playable tracks found. Try `staramp scan <music-directory>` or open a folder with `staramp ui <folder>`.");
             return Ok(());
@@ -2022,12 +2068,7 @@ fn cmd_tui_mode(
             app.offer_resume(s);
         }
     }
-    #[cfg(feature = "terminal-graphics")]
-    if let Some(name) = native_session {
-        return app.run_graphical(name);
-    }
-    let _ = native_session;
-    app.run()
+    presenter.run(&mut app)
 }
 
 #[cfg(feature = "terminal-graphics")]

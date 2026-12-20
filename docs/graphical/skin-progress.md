@@ -9,6 +9,22 @@ hashes. Design selection is separate from acceptance of the application.
 
 ## Production implementation
 
+### Native window preview · December 20
+
+Run `nix develop -c cargo run --features native-window -- native` on Linux.
+The window attaches to the local playback owner or creates one through the
+existing startup path. The original launch modes remain available. Click a
+title or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
+Activity and Playlist independently. The player retains its transport state
+and title while folded. Use `native --reduced-motion` to disable clock
+interpolation. The preview uses the existing desktop rack minimum size.
+
+The isolated render harness checks A → B → all folded → A, unchanged playback
+and EQ, and matching player-strip pixels at 1× and 2×. Headless X11 exercised
+generated PCM, seek and mirror reattachment. Headless Weston confirmed
+`staramp` as the Wayland app ID and a submitted buffer. Physical devices and
+production desktop integration remain unverified.
+
 ### Album import progress · October 31
 
 The graphical import reviewer now reserves a persistent banner above the footer

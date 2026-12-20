@@ -5,6 +5,8 @@ use unicode_width::UnicodeWidthStr;
 mod cloud;
 mod eq_profiles;
 mod popup;
+#[cfg(feature = "native-window")]
+mod window;
 use crate::audio::dsp::apo::{Filter, Width};
 use crate::embed::{deck, native, render::PlayerRenderState, GraphicsConfig, Palette};
 use starcore::native_surface::{
@@ -250,6 +252,7 @@ pub struct Rack<'a> {
     audio: super::ssh_audio::RemoteAudio,
     revision: u64,
     cells: bool,
+    desktop: bool,
     paths: bool,
     eq_dirty: bool,
     curve: Option<Curve>,
@@ -321,6 +324,10 @@ fn key(code: &str) -> Option<KeyCode> {
 }
 impl App {
     pub fn run_graphical(&mut self, name: &str) -> Result<()> {
+        session::serve_exclusive(&graphical_root()?, name, self.rack()?)
+    }
+
+    fn rack(&mut self) -> Result<Rack<'_>> {
         let cfg = crate::config::Config::load().unwrap_or_default();
         anyhow::ensure!(
             cfg.ui.layout == "classic-rack",
@@ -351,46 +358,42 @@ impl App {
                 crate::config::edit::Value::Bool(true),
             );
         }
-        let root = graphical_root()?;
         self.frontend_attached = false;
-        session::serve_exclusive(
-            &root,
-            name,
-            Rack {
-                audio: Default::default(),
-                app: self,
-                revision: 0,
-                cells: false,
-                paths: true,
-                eq_dirty: false,
-                curve: None,
-                surface: None,
-                viewport: Viewport::default(),
-                offset: 0,
-                radius: if cfg.ui.corners == "rounded" { 8 } else { 0 },
-                drag: None,
-                eq_drag: None,
-                max_offset: 0,
-                overlay: false,
-                modal_focus: None,
-                context_anchor: None,
-                playlist_bars: Scrollbars::new(),
-                playlist_visible: 0,
-                playlist_scrolled: None,
-                cover_cache: None,
-                modules: Vec::new(),
-                skin: crate::embed::skin::PlayerSkin::new()?,
-                skins: false,
-                local_hover: false,
-                reference_colors: cfg.ui.graphical_palette == "classic",
-                density: 1,
-                padding: RACK_PADDING,
-                inset: 0,
-                resume_scroll: 0,
-                resume_fresh: false,
-                folded: Default::default(),
-            },
-        )
+        Ok(Rack {
+            audio: Default::default(),
+            app: self,
+            revision: 0,
+            cells: false,
+            desktop: false,
+            paths: true,
+            eq_dirty: false,
+            curve: None,
+            surface: None,
+            viewport: Viewport::default(),
+            offset: 0,
+            radius: if cfg.ui.corners == "rounded" { 8 } else { 0 },
+            drag: None,
+            eq_drag: None,
+            max_offset: 0,
+            overlay: false,
+            modal_focus: None,
+            context_anchor: None,
+            playlist_bars: Scrollbars::new(),
+            playlist_visible: 0,
+            playlist_scrolled: None,
+            cover_cache: None,
+            modules: Vec::new(),
+            skin: crate::embed::skin::PlayerSkin::new()?,
+            skins: false,
+            local_hover: false,
+            reference_colors: cfg.ui.graphical_palette == "classic",
+            density: 1,
+            padding: RACK_PADDING,
+            inset: 0,
+            resume_scroll: 0,
+            resume_fresh: false,
+            folded: Default::default(),
+        })
     }
 }
 pub fn graphical_root() -> Result<PathBuf> {
@@ -404,7 +407,10 @@ impl Rack<'_> {
     }
     fn palette(&self) -> Palette {
         // A desktop's theme is its own colours, never the Winamp reference.
-        if self.reference_colors && self.app.look.theme.id != "winamp-silver" && self.chrome().is_none() {
+        if self.reference_colors
+            && self.app.look.theme.id != "winamp-silver"
+            && self.chrome().is_none()
+        {
             return crate::embed::skin::REFERENCE_PALETTE;
         }
         Palette::for_chrome(&self.app.look.theme)
@@ -424,7 +430,9 @@ impl Rack<'_> {
             title: item
                 .as_ref()
                 .and_then(|i| {
-                    track_line(i.artist.as_deref(), i.title.as_deref(), i.album.as_deref())
+                    track_line(i.artist.as_deref(), i.title.as_deref(), i.album.as_deref()).or_else(
+                        || (st.state() != PlayState::Stopped).then(|| playlist::track_name(i)),
+                    )
                 })
                 .unwrap_or_else(|| "Nothing playing".into()),
             subtitle: item
@@ -635,6 +643,140 @@ impl Rack<'_> {
         }
         s
     }
+    // The native window repaints only this strip between structural updates.
+    fn draw_player(&mut self, surface: &mut Surface, state: PlayerRenderState) -> u16 {
+        let w = surface.width;
+        let h = surface.height;
+        let density = self.density;
+        let palette = self.palette();
+        let c = crate::embed::skin::colors(&palette);
+        // A desktop's deck sits under a title strip like the other modules',
+        // which carries the settings, source and close controls.
+        let strip = if self.chrome().is_some() {
+            DECK_STRIP
+        } else {
+            0
+        };
+        let deck_h = 230.min(h - 40);
+        let folded = self.folded.contains("player");
+        let player_h = if folded { 38 } else { deck_h + strip };
+        let graphics = GraphicsConfig {
+            cell_width: 8,
+            cell_height: 16,
+        };
+
+        let deck = self
+            .chrome()
+            .filter(|_| !folded)
+            .and_then(|chrome| deck::surface(w - 16, deck_h, graphics, &palette, &state, chrome));
+        let mut player = if folded {
+            let mut header = self.deck_window(w, player_h, &c);
+            let position = state.position as u64;
+            let summary = format!(
+                "{}  {}:{:02}  {}",
+                if state.loading {
+                    "BUFFERING"
+                } else {
+                    match state.state {
+                        PlayState::Playing => "PLAY",
+                        PlayState::Paused => "PAUSE",
+                        PlayState::Stopped => "STOP",
+                    }
+                },
+                position / 60,
+                position % 60,
+                state.title
+            );
+            classic::label(
+                &mut header,
+                R::new(176, 7, w - 310, 24),
+                summary,
+                &c.ink,
+                12,
+                false,
+            );
+            header
+        } else if let Some(deck) = deck {
+            let mut s = self.deck_window(w, player_h, &c);
+            append(
+                &mut s,
+                deck,
+                8,
+                i32::from(strip - 8),
+                0..player_h,
+                1,
+                "deck",
+            );
+            s
+        } else if self.skins {
+            self.skin
+                .logical_surface(
+                    w,
+                    player_h,
+                    graphics,
+                    &palette,
+                    &state,
+                    self.radius,
+                    density,
+                )
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error,"Cannot compose player skin");
+                    native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
+                })
+        } else {
+            native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
+        };
+        player.hits.insert(
+            0,
+            HitRegion {
+                rect: R::new(0, 0, w, player_h),
+                action: "focus:player".into(),
+            },
+        );
+        if self.app.panels.focus == Focus::Player && !self.app.overlay_open() {
+            self.focus_outline(&mut player);
+        }
+        append(surface, player, 0, 0, 0..player_h, density, "player");
+        classic::label(
+            surface,
+            R::new(w - 114, 7, 70, 24),
+            "settings",
+            &c.dim,
+            10,
+            false,
+        );
+        surface.hits.push(HitRegion {
+            rect: R::new(w - 118, 7, 78, 24),
+            action: "settings:player".into(),
+        });
+        if !folded {
+            self.source_switch(surface, w, &c);
+        }
+        Self::fold_mark(surface, folded, &c.dim);
+        surface.hits.push(HitRegion {
+            rect: R::new(7, 7, 154, 24),
+            action: "fold:player".into(),
+        });
+        native::close_button(
+            surface,
+            R::new(w - 40, 7, 30, 24),
+            &c,
+            "close:app",
+            self.skin.hovered.as_deref() == Some("close:app"),
+        );
+        player_h
+    }
+
+    fn fold_mark(s: &mut Surface, folded: bool, ink: &str) {
+        for i in 0..4 {
+            let r = if folded {
+                R::new(9 + i, 15 + i, 1, 7 - 2 * i)
+            } else {
+                R::new(8 + i, 17 + i, 7 - 2 * i, 1)
+            };
+            s.fill(r, ink, 0);
+        }
+    }
     fn fold_module(&self, mut s: Surface, name: &str, c: &Colors) -> Surface {
         let folded = self.folded.contains(name);
         if folded {
@@ -655,10 +797,7 @@ impl Rack<'_> {
             }
             s.nodes.extend(header);
         }
-        let glyph = if folded { "▸" } else { "▾" };
-        if folded {
-            classic::label(&mut s, R::new(8, 7, 9, 24), glyph, &c.dim, 9, false);
-        }
+        Self::fold_mark(&mut s, folded, &c.dim);
         // Header controls sit on top of the foldable title strip. Hits are
         // resolved back to front, just like the painted controls.
         s.hits.insert(
@@ -1855,6 +1994,9 @@ impl Rack<'_> {
                 } else {
                     &c.ink
                 };
+                if active && self.desktop {
+                    s.fill(R::new(r.x, r.y + 2, 2, r.height - 4), ink, 0);
+                }
                 let column_ink = |silver_ink: &str, slot: usize| -> String {
                     if active || item.unplayable {
                         ink.clone()
@@ -2155,7 +2297,8 @@ impl Rack<'_> {
             }
             "fader" => {
                 if let Some(h) = self.surface.as_ref().and_then(|s| s.hit(x, y)) {
-                    let fraction = f32::from(x.saturating_sub(h.rect.x)) / f32::from(h.rect.width.max(1));
+                    let fraction =
+                        f32::from(x.saturating_sub(h.rect.x)) / f32::from(h.rect.width.max(1));
                     a.set_volume(deck::fader_volume(fraction));
                 }
             }
@@ -2665,80 +2808,8 @@ impl Controller for Rack<'_> {
                 self.skins = false;
             }
         }
-        // A desktop's deck sits under a title strip like the other modules',
-        // which carries the settings, source and close controls.
-        let strip = if self.chrome().is_some() { DECK_STRIP } else { 0 };
-        let deck_h = 230.min(h - 40);
-        let player_h = deck_h + strip;
-        let graphics = GraphicsConfig {
-            cell_width: 8,
-            cell_height: 16,
-        };
         let state = self.player();
-        let deck = self
-            .chrome()
-            .and_then(|chrome| deck::surface(w - 16, deck_h, graphics, &palette, &state, chrome));
-        let mut player = if let Some(deck) = deck {
-            let mut s = self.deck_window(w, player_h, &c);
-            append(&mut s, deck, 8, i32::from(strip - 8), 0..player_h, 1, "deck");
-            s
-        } else if self.skins {
-            self.skin
-                .logical_surface(
-                    w,
-                    player_h,
-                    graphics,
-                    &palette,
-                    &state,
-                    self.radius,
-                    density,
-                )
-                .unwrap_or_else(|error| {
-                    tracing::error!(%error,"Cannot compose player skin");
-                    native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
-                })
-        } else {
-            native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
-        };
-        player.hits.insert(
-            0,
-            HitRegion {
-                rect: R::new(0, 0, w, player_h),
-                action: "focus:player".into(),
-            },
-        );
-        if self.app.panels.focus == Focus::Player && !self.app.overlay_open() {
-            self.focus_outline(&mut player);
-        }
-        append(
-            &mut surface,
-            player,
-            0,
-            0,
-            0..content_bottom,
-            density,
-            "player",
-        );
-        classic::label(
-            &mut surface,
-            R::new(w - 114, 7, 70, 24),
-            "settings",
-            &c.dim,
-            font.saturating_sub(2),
-            false,
-        );
-        surface.hits.push(HitRegion {
-            rect: R::new(w - 118, 7, 78, 24),
-            action: "settings:player".into(),
-        });
-        self.source_switch(&mut surface, w, &c);
-        native::close_button(
-            &mut surface,
-            R::new(w - 40, 7, 30, 24),
-            &c,
-            "close:app",
-            self.skin.hovered.as_deref() == Some("close:app"),
-        );
+        let player_h = self.draw_player(&mut surface, state);
         let top = player_h + 8;
         self.modules.clear();
         let mut modules = Vec::new();
@@ -2759,7 +2830,8 @@ impl Controller for Rack<'_> {
             ..palette
         });
         let album_y = y;
-        let paired = module_w >= 1040 && self.app.panels.album && self.app.panels.history;
+        let paired =
+            !self.desktop && module_w >= 1040 && self.app.panels.album && self.app.panels.history;
         let album_w = if paired { (module_w - 8) / 2 } else { module_w };
         let mut album_height = 0;
         if self.app.panels.album {
@@ -2878,7 +2950,11 @@ impl Controller for Rack<'_> {
         // The footer ends in a slot for STAR/CORE's GPU/CPU badge, which is
         // drawn in physical pixels; without one the renderer paints it over
         // the window's corner, across the last status toggle.
-        let badge = BADGE_WIDTH.div_ceil(density);
+        let badge = if self.desktop {
+            0
+        } else {
+            BADGE_WIDTH.div_ceil(density)
+        };
         let status_x = w.saturating_sub(status_width + 8 + badge + BADGE_GAP);
         let indicator = {
             // The badge's right edge meets the footer's 8 px margin.
@@ -2952,13 +3028,27 @@ impl Controller for Rack<'_> {
             );
             x += width;
         }
-        if let Some(status) = self.app.audio_output.as_deref().or_else(|| {
-            self.app
-                .status
-                .as_ref()
-                .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
-                .map(|(s, _)| s.as_str())
-        }) {
+        if let Some(status) = self
+            .app
+            .audio_output
+            .as_deref()
+            .or_else(|| {
+                self.app
+                    .status
+                    .as_ref()
+                    .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
+                    .map(|(s, _)| s.as_str())
+            })
+            .or_else(|| {
+                self.desktop.then_some(if crate::audio::relay::enabled() {
+                    "Output · client"
+                } else if self.app.is_mirror() {
+                    "Output · owner"
+                } else {
+                    "Output · local"
+                })
+            })
+        {
             classic::label(
                 &mut surface,
                 R::new(
@@ -3318,6 +3408,14 @@ impl Controller for Rack<'_> {
                         return;
                     }
                     let modifiers = KeyModifiers::from_bits_truncate(modifiers);
+                    if self.desktop && !self.overlay && modifiers == KeyModifiers::ALT {
+                        if let KeyCode::Char(n @ '1'..='5') = code {
+                            let name = ["player", "eq", "album", "activity", "playlist"]
+                                [n as usize - '1' as usize];
+                            self.action(&format!("fold:{name}"), 0, 0);
+                            return;
+                        }
+                    }
                     if self.resume_key(code, modifiers) {
                         return;
                     }
@@ -3326,17 +3424,15 @@ impl Controller for Rack<'_> {
                     }
                     let before = self.app.panels.focus;
                     let module = match before {
-                        Focus::Equalizer => Some("eq"),
-                        Focus::Album => Some("album"),
-                        Focus::History => Some("activity"),
-                        Focus::Playlist => Some("playlist"),
-                        _ => None,
+                        Focus::Player => "player",
+                        Focus::Equalizer => "eq",
+                        Focus::Album => "album",
+                        Focus::History => "activity",
+                        Focus::Playlist => "playlist",
                     };
-                    if !self.overlay && code == KeyCode::Enter {
-                        if let Some(name) = module.filter(|name| self.folded.contains(*name)) {
-                            self.action(&format!("fold:{name}"), 0, 0);
-                            return;
-                        }
+                    if !self.overlay && code == KeyCode::Enter && self.folded.contains(module) {
+                        self.action(&format!("fold:{module}"), 0, 0);
+                        return;
                     }
                     let theme_before = self.app.look.theme.name.clone();
                     self.app.dispatch_key(KeyEvent::new(code, modifiers));
@@ -3368,11 +3464,8 @@ impl Controller for Rack<'_> {
                             let end = *start + i32::from(*height);
                             if *start - i32::from(self.offset) < i32::from(top) {
                                 self.offset = (*start - i32::from(top)).max(0) as u16;
-                            } else if end - i32::from(self.offset)
-                                > self.rack_height() - 40
-                            {
-                                self.offset = (end - self.rack_height() + 40)
-                                    .max(0) as u16;
+                            } else if end - i32::from(self.offset) > self.rack_height() - 40 {
+                                self.offset = (end - self.rack_height() + 40).max(0) as u16;
                             }
                             self.offset = self.offset.min(self.max_offset);
                         } else if self.app.panels.focus == Focus::Player {
@@ -3480,7 +3573,11 @@ impl Controller for Rack<'_> {
                         .as_ref()
                         .and_then(|s| s.hit(px as u16, py as u16))
                         .filter(|hit| {
-                            matches!(hit.action.as_str(), "close:app" | "theme-next" | "help")
+                            hit.action.starts_with("fold:")
+                                || matches!(
+                                    hit.action.as_str(),
+                                    "close:app" | "theme-next" | "help"
+                                )
                         })
                         .map(|hit| hit.action.clone())
                     {
@@ -3794,6 +3891,7 @@ impl App {
             app: &mut app,
             revision: 0,
             cells: false,
+            desktop: false,
             paths: true,
             eq_dirty: false,
             curve: None,
@@ -3824,6 +3922,8 @@ impl App {
             resume_fresh: false,
             folded: Default::default(),
         };
+        #[cfg(feature = "native-window")]
+        window::verify_layout(&mut rack)?;
         // The window shows the rack inset from its edges, and a pointer there
         // reaches the control drawn under it.
         {
@@ -3852,14 +3952,24 @@ impl App {
                 assert!(r.x + r.width <= 1280 - RACK_PADDING, "{node:?}");
                 assert!(r.y + r.height <= 800 - RACK_PADDING, "{node:?}");
             }
-            let close = sent.hits.iter().find(|h| h.action == "close:app").unwrap().rect;
+            let close = sent
+                .hits
+                .iter()
+                .find(|h| h.action == "close:app")
+                .unwrap()
+                .rect;
             let [x, y] = rack
                 .unpad(Some([u32::from(close.x) + 1, u32::from(close.y) + 1]), 0, 0)
                 .unwrap();
             assert_eq!(inner.hit(x as u16, y as u16).unwrap().action, "close:app");
             // The renderer badge has the end of the footer to itself.
             let slot = scene.indicator.expect("footer seats the renderer badge");
-            let badge = R::new(slot.x + slot.width - BADGE_SLOT, slot.y, BADGE_WIDTH, slot.height);
+            let badge = R::new(
+                slot.x + slot.width - BADGE_SLOT,
+                slot.y,
+                BADGE_WIDTH,
+                slot.height,
+            );
             assert_eq!(badge.x + badge.width, 1280 - RACK_PADDING - 8);
             for node in &sent.nodes {
                 let r = node.rect();

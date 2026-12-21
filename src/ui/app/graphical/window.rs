@@ -1,7 +1,7 @@
 //! Local window host. Rack still owns all layout, hit testing and playback actions.
 //! No terminal frontend, session server, PCM route or second App is created here.
 use super::*;
-use starcore::image::RgbaImage;
+use starcore::image::{imageops, RgbaImage};
 use starcore::terminal_graphics::renderer::{Backend, SceneRenderer, SurfaceOverlayRenderer};
 use std::{
     num::NonZeroU32,
@@ -189,6 +189,23 @@ impl Rack<'_> {
     }
 }
 
+// Below the rack's layout floor, keep its artwork and hit regions in one
+// coordinate space. Bound supersampling if a tiler forces an extreme aspect.
+fn rack_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
+    let (w, h) = (size.width, size.height);
+    let zoom = (720.0 / w.max(1) as f64)
+        .max(360.0 / h.max(1) as f64)
+        .clamp(1.0, 2.0);
+    PhysicalSize::new(
+        ((w as f64 * zoom).round() as u32).clamp(720, 16384),
+        ((h as f64 * zoom).round() as u32).clamp(360, 16384),
+    )
+}
+
+fn rack_pixel(at: u32, extent: u32, scene: u32) -> u32 {
+    at.min(extent.saturating_sub(1)) * scene / extent.max(1)
+}
+
 struct Display {
     window: Arc<Window>,
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
@@ -205,7 +222,7 @@ impl Display {
         let attributes = Window::default_attributes()
             .with_title("STAR/AMP")
             .with_inner_size(LogicalSize::new(836, 980))
-            .with_min_inner_size(LogicalSize::new(if dock { 720 } else { 736 }, 380));
+            .with_min_inner_size(LogicalSize::new(364, 230));
         #[cfg(target_os = "linux")]
         let attributes = {
             use winit::platform::wayland::WindowAttributesExtWayland;
@@ -236,13 +253,32 @@ impl Display {
             inset,
             "native damage"
         );
+        let canvas = rack_size(self.size);
+        anyhow::ensure!(
+            image.width() + inset <= canvas.width && image.height() + inset <= canvas.height,
+            "rack exceeds canvas"
+        );
+        // Transform the damage edges too, so meter ticks still update only the
+        // player strip. At normal sizes this path never copies or scales a frame.
+        let scaled;
+        let (image, x, y) = if canvas == self.size {
+            (image, inset, inset)
+        } else {
+            let project = |p, extent, scene| (p * extent + scene / 2) / scene;
+            let px = |p| project(p, self.size.width, canvas.width);
+            let py = |p| project(p, self.size.height, canvas.height);
+            let (x, y) = (px(inset), py(inset));
+            let width = px(inset + image.width()) - x;
+            let height = py(inset + image.height()) - y;
+            if width == 0 || height == 0 {
+                return Ok(());
+            }
+            scaled = imageops::resize(image, width, height, imageops::FilterType::Triangle);
+            (&scaled, x, y)
+        };
         let stride = self.size.width as usize;
         let width = image.width() as usize;
-        let start = inset as usize * (stride + 1);
-        anyhow::ensure!(
-            image.width() + inset <= self.size.width && image.height() + inset <= self.size.height,
-            "rack exceeds window"
-        );
+        let start = y as usize * stride + x as usize;
         let mut buf = self.surface.buffer_mut().map_err(platform)?;
         // A recycled back buffer may predate the last structural update.
         if inset != 0 && buf.age() != 1 {
@@ -261,8 +297,8 @@ impl Display {
             buf[i..i + width].copy_from_slice(dst);
         }
         buf.present_with_damage(&[softbuffer::Rect {
-            x: inset,
-            y: inset,
+            x,
+            y,
             width: NonZeroU32::new(image.width()).unwrap(),
             height: NonZeroU32::new(image.height()).unwrap(),
         }])
@@ -294,7 +330,7 @@ impl Host<'_> {
         };
         let size = d.window.inner_size();
         let (w, h) = (size.width, size.height);
-        if !(720..=16384).contains(&w) || !(360..=16384).contains(&h) {
+        if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) {
             return Ok(());
         }
         if size != d.size {
@@ -305,6 +341,8 @@ impl Host<'_> {
             d.size = size;
             self.dirty = true;
         }
+        let canvas = rack_size(size);
+        let (w, h) = (canvas.width, canvas.height);
         let snap = self.rack.snapshot();
         if self.dirty
             || self.last.as_ref() != Some(&snap)
@@ -360,12 +398,16 @@ impl Host<'_> {
     }
     fn pointer(&mut self, action: &str, button: u8) {
         let v = self.rack.viewport;
-        let [x, y] = self.cursor;
+        let Some(display) = self.display.as_ref() else {
+            return;
+        };
+        let x = rack_pixel(self.cursor[0], display.size.width, v.width);
+        let y = rack_pixel(self.cursor[1], display.size.height, v.height);
         let old = self.rack.skin.hovered.clone();
         self.rack.input(Input::Pointer {
             action: action.into(),
             button,
-            pixel: Some(self.cursor),
+            pixel: Some([x, y]),
             x: (x * u32::from(v.columns) / v.width.max(1)) as u16,
             y: (y * u32::from(v.rows) / v.height.max(1)) as u16,
             modifiers: self.mods(),
@@ -634,6 +676,23 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_rack_preserves_geometry_and_scales_input() {
+        let size = PhysicalSize::new;
+        for (window, canvas) in [
+            (size(729, 2084), size(729, 2084)),
+            (size(720, 360), size(720, 360)),
+            (size(400, 250), size(720, 450)),
+            (size(800, 300), size(960, 360)),
+            (size(1, 1), size(720, 360)),
+        ] {
+            assert_eq!(rack_size(window), canvas);
+        }
+        assert_eq!(rack_pixel(200, 400, 720), 360);
+        assert_eq!(rack_pixel(125, 250, 450), 225);
+        assert!(rack_pixel(u32::MAX, 400, 720) < 720);
+    }
+
     #[test]
     fn interpolation_stops_at_stall_pause_seek_and_reduced_motion() {
         let t = Instant::now();

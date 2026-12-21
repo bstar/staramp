@@ -86,6 +86,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert frame() != opened
                     fold()
                     assert frame() == opened
+                # A small configure used to leave the previous buffer frozen.
+                # Exercise both sides of the width and height cutoffs, then
+                # restore the dock and verify that its controls still work.
+                for size in ("719x480", "800x359", "364x230", "729x2084"):
+                    call("swaymsg", "output HEADLESS-1 mode " + size)
+                    opened = frame()
+                    fold()
+                    assert frame() != opened, (expected, size, "fold did not repaint")
+                    fold()
+                    assert frame() == opened, (expected, size, "restore changed geometry")
+                    assert amp.poll() is None and window()["app_id"] == expected
                 print("PASS", expected)
             finally:
                 stop(amp)

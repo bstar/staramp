@@ -18,9 +18,10 @@ title or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
 Activity and Playlist independently. The title strips remain clickable in both
 states without chevrons. The player retains its transport state and title
 while folded. Use `native --reduced-motion` to disable clock
-interpolation. A regular window requests at least 736 pixels of width. The panel
-accepts widths down to 720 pixels, including the 729-pixel client area of a
-730-pixel Playtronics dock.
+interpolation. Windows and panels request a minimum of 364 × 230.
+Below 720 pixels wide or 360 pixels tall, the viewer scales the rack and its
+hit regions together. The standard 729-pixel Playtronics panel remains at
+its original scale.
 
 Build a separate native launcher from the checkout on Linux. Keep the regular
 player command available for other sessions.

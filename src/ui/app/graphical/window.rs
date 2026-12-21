@@ -638,8 +638,12 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
         let toggle = |rack: &mut Rack<'_>, name: &str| {
             let action = format!("fold:{name}");
             let s = rack.surface.as_ref().unwrap();
-            let r = s.hits.iter().find(|h| h.action == action).unwrap().rect;
-            let pixel = Some([u32::from(r.x + 3), u32::from(r.y + 3)]);
+            // Exercise the right-hand close glyph at 1x and title at 2x.
+            let mut targets: Vec<_> = s.hits.iter().filter(|h| h.action == action).collect();
+            targets.sort_by_key(|hit| hit.rect.x);
+            assert_eq!(targets.len(), 2, "{name}");
+            let r = targets[usize::from(scale == 1)].rect;
+            let pixel = Some([u32::from(r.x + r.width / 2), u32::from(r.y + r.height / 2)]);
             let was = rack.folded.contains(name);
             rack.input(Input::Pointer {
                 action: "down".into(),

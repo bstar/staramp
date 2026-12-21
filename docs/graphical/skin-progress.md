@@ -14,7 +14,7 @@ hashes. Design selection is separate from acceptance of the application.
 Run `nix develop -c cargo run --features native-window -- native` on Linux.
 The window attaches to the local playback owner or creates one through the
 existing startup path. The original launch modes remain available. Click a
-title or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
+module’s × button or title, or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
 Activity and Playlist independently. The title strips remain clickable in both
 states without chevrons. The player retains its transport state and title
 while folded. Use `native --reduced-motion` to disable clock

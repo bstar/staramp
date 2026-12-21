@@ -605,7 +605,8 @@ impl Rack<'_> {
             action: "settings".into(),
         });
         let action = format!(
-            "close:{}",
+            "{}:{}",
+            if self.desktop { "fold" } else { "close" },
             match focus {
                 Focus::Equalizer => "eq",
                 Focus::Album => "album",
@@ -758,12 +759,17 @@ impl Rack<'_> {
             rect: R::new(7, 7, 154, 24),
             action: "fold:player".into(),
         });
+        let action = if self.desktop {
+            "fold:player"
+        } else {
+            "close:app"
+        };
         native::close_button(
             surface,
             R::new(w - 40, 7, 30, 24),
             &c,
-            "close:app",
-            self.skin.hovered.as_deref() == Some("close:app"),
+            action,
+            self.skin.hovered.as_deref() == Some(action),
         );
         player_h
     }

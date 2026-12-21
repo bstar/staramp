@@ -119,6 +119,7 @@ pub(crate) fn focus_outline(surface: &mut Surface, rect: R, accent: &str, radius
 }
 /// Draw the same centered close mark in player pickers and rack headers.
 /// The hit target is larger than the mark and independent of font metrics.
+#[cfg(feature = "terminal-graphics")]
 pub(crate) fn close_button(
     surface: &mut Surface,
     rect: R,
@@ -131,15 +132,30 @@ pub(crate) fn close_button(
             surface, rect, colors, action, hovered,
         );
     }
-    if hovered {
-        surface.fill(rect, &colors.raised, 3);
-    }
-    // STAR/WM's Playtronics title-bar glyph uses a 16-unit box.
-    let x = rect.x + (rect.width - 16) / 2;
-    let y = rect.y + (rect.height - 16) / 2;
-    let ink = if hovered { &colors.accent } else { &colors.ink };
-    for (dx, dy, side) in [(2, 2, 3), (11, 2, 3), (6, 6, 4), (2, 11, 3), (11, 11, 3)] {
-        surface.fill(R::new(x + dx, y + dy, side, side), ink, 0);
+    let ink = if hovered {
+        use starcore::theme::color::Rgb;
+        surface.fill(rect, &colors.accent, 0);
+        Rgb::parse_hex(&colors.accent)
+            .unwrap_or(Rgb::new(255, 255, 255))
+            .best_contrast_against(&[Rgb::new(22, 24, 26), Rgb::new(255, 255, 255)])
+            .to_hex()
+    } else {
+        "#ff8996".into()
+    };
+    // STAR/WM Playtronics Lift. CORE strokes use integral logical widths.
+    let glyph = R::new(
+        rect.x + (rect.width - 16) / 2,
+        rect.y + (rect.height - 16) / 2,
+        16,
+        16,
+    );
+    for points in [[[4, 4], [12, 12]], [[4, 12], [12, 4]]] {
+        surface.nodes.push(Primitive::Path {
+            rect: glyph,
+            points: points.into(),
+            color: ink.clone(),
+            width: 2,
+        });
     }
     surface.hits.push(HitRegion {
         rect,

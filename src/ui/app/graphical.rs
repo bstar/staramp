@@ -606,7 +606,7 @@ impl Rack<'_> {
         });
         let action = format!(
             "{}:{}",
-            if self.desktop { "fold" } else { "close" },
+            if self.desktop { "fold-button" } else { "close" },
             match focus {
                 Focus::Equalizer => "eq",
                 Focus::Album => "album",
@@ -760,7 +760,7 @@ impl Rack<'_> {
             action: "fold:player".into(),
         });
         let action = if self.desktop {
-            "fold:player"
+            "fold-button:player"
         } else {
             "close:app"
         };
@@ -2270,7 +2270,10 @@ impl Rack<'_> {
     }
     fn action(&mut self, name: &str, x: u16, y: u16) {
         tracing::debug!(action = name, x, y, "Graphical control activated");
-        if let Some(module) = name.strip_prefix("fold:") {
+        if let Some(module) = name
+            .strip_prefix("fold:")
+            .or_else(|| name.strip_prefix("fold-button:"))
+        {
             if !self.folded.remove(module) {
                 self.folded.insert(module.to_owned());
             }
@@ -3591,6 +3594,7 @@ impl Controller for Rack<'_> {
                         .and_then(|s| s.hit(px as u16, py as u16))
                         .filter(|hit| {
                             hit.action.starts_with("fold:")
+                                || hit.action.starts_with("fold-button:")
                                 || matches!(
                                     hit.action.as_str(),
                                     "close:app" | "theme-next" | "help"

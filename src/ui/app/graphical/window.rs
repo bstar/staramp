@@ -636,13 +636,23 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
             "player-only update differs from the full stack"
         );
         let toggle = |rack: &mut Rack<'_>, name: &str| {
-            let action = format!("fold:{name}");
             let s = rack.surface.as_ref().unwrap();
-            // Exercise the right-hand close glyph at 1x and title at 2x.
-            let mut targets: Vec<_> = s.hits.iter().filter(|h| h.action == action).collect();
-            targets.sort_by_key(|hit| hit.rect.x);
-            assert_eq!(targets.len(), 2, "{name}");
-            let r = targets[usize::from(scale == 1)].rect;
+            let button = format!("fold-button:{name}");
+            let r = s.hits.iter().find(|h| h.action == button).unwrap().rect;
+            assert!(
+                s.nodes.iter().any(|node| matches!(node,
+                    Primitive::Path { rect, color: ink, .. }
+                        if ink == "#ff8996" && rect.x + rect.width / 2 == r.x + r.width / 2
+                            && rect.y + rect.height / 2 == r.y + r.height / 2
+                )),
+                "{name} close glyph"
+            );
+            let r = if scale == 1 {
+                r
+            } else {
+                let title = format!("fold:{name}");
+                s.hits.iter().find(|h| h.action == title).unwrap().rect
+            };
             let pixel = Some([u32::from(r.x + r.width / 2), u32::from(r.y + r.height / 2)]);
             let was = rack.folded.contains(name);
             rack.input(Input::Pointer {

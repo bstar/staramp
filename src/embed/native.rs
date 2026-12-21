@@ -795,8 +795,16 @@ pub(super) fn player_surface(
         // player_button owns this target, including the shared Play/Pause
         // slot. Changing its icon must not add a second transport target.
     }
-    let toggle_x = pad + 4 * (button + 6) + if artwork.is_some() { 46 } else { 24 };
-    if w > if artwork.is_some() { 719 } else { 800 } {
+    let compact = artwork.is_some() && w < 720;
+    let (gap, step, toggle_width) = if compact {
+        (10, 88, 82)
+    } else if artwork.is_some() {
+        (46, 109, 100)
+    } else {
+        (24, 108, 100)
+    };
+    let toggle_x = pad + 4 * (button + 6) + gap;
+    if w >= if artwork.is_some() { 560 } else { 801 } {
         for (i, (text, action, active)) in [
             ("SHUFFLE", "shuffle", state.shuffled),
             (
@@ -815,12 +823,7 @@ pub(super) fn player_surface(
             player_button(
                 artwork,
                 &mut s,
-                R::new(
-                    toggle_x + i as u16 * if artwork.is_some() { 109 } else { 108 },
-                    controls_y,
-                    100,
-                    button,
-                ),
+                R::new(toggle_x + i as u16 * step, controls_y, toggle_width, button),
                 &c,
                 text,
                 action,

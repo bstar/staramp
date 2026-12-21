@@ -18,6 +18,8 @@ use starcore::terminal_graphics::{
     session::{self, Controller},
 };
 
+// Leave 560 px inside the native window for unscaled controls and text.
+const NATIVE_MIN_WIDTH: u32 = 576;
 const EQ_HEIGHT: u16 = 258;
 const LEDGER_HEIGHT: u16 = 320;
 const LEDGER_ROWS: usize = 6;
@@ -834,7 +836,12 @@ impl Rack<'_> {
             font,
             e.enabled,
         );
-        let profile_width = w.saturating_sub(570).clamp(100, 420);
+        let compact = w < 672;
+        let profile_width = if compact {
+            w.saturating_sub(460).clamp(100, 160)
+        } else {
+            w.saturating_sub(570).clamp(100, 420)
+        };
         let profile = R::new(76, 40, profile_width, 29);
         self.frame(&mut s, profile, c, 0, true);
         s.fill(
@@ -851,7 +858,8 @@ impl Rack<'_> {
             &mut s,
             R::new(88, 40, profile_width - 48, 29),
             format!(
-                "Profile: {}{}",
+                "{}{}{}",
+                if profile_width < 132 { "" } else { "Profile: " },
                 e.active().name,
                 if e.modified(e.profile) { " *" } else { "" }
             ),
@@ -877,14 +885,17 @@ impl Rack<'_> {
             rect: profile,
             action: "eq-profiles".into(),
         });
-        for (offset, width, text, action) in [
-            (370, 64, "SAVE", "eq-save-current"),
-            (298, 88, "SAVE AS", "eq-save"),
-            (202, 82, "IMPORT", "eq-import"),
-            (110, 96, "EXPORT", "eq-export"),
-        ]
-        .into_iter()
-        {
+        let actions = if compact {
+            [(278, 52), (222, 70), (148, 64), (80, 66)]
+        } else {
+            [(370, 64), (298, 88), (202, 82), (110, 96)]
+        };
+        for ((offset, width), (text, action)) in actions.into_iter().zip([
+            ("SAVE", "eq-save-current"),
+            ("SAVE AS", "eq-save"),
+            ("IMPORT", "eq-import"),
+            ("EXPORT", "eq-export"),
+        ]) {
             self.button(
                 &mut s,
                 R::new(w - offset, 40, width, 29),
@@ -908,7 +919,8 @@ impl Rack<'_> {
             })
             .unwrap_or(0.);
         let preamp_x = profile.x + profile.width + 20;
-        let preamp_width = w.saturating_sub(390 + preamp_x);
+        let preamp_gap = if compact { 8 } else { 20 };
+        let preamp_width = w.saturating_sub(actions[0].0 + preamp_gap + preamp_x);
         let rect = R::new(preamp_x, 40, preamp_width, 29);
         classic::label(
             &mut s,
@@ -928,7 +940,8 @@ impl Rack<'_> {
             rect,
             action: "eq-preamp".into(),
         });
-        let plot = R::new(55, 86, w.saturating_sub(410).max(80), 132);
+        let editor = if compact { 256 } else { 328 };
+        let plot = R::new(55, 86, w.saturating_sub(editor + 82).max(80), 132);
         self.frame(&mut s, R::new(22, 78, plot.width + 44, 167), c, 0, true);
         let well = self
             .app
@@ -975,6 +988,9 @@ impl Rack<'_> {
         {
             let x = plot.x + ((f64::log10(f / 20.) / 3.) * f64::from(plot.width - 1)) as u16;
             s.fill(R::new(x, plot.y, 1, plot.height), &grid, 0);
+            if plot.width < 280 && matches!(i, 1 | 3 | 5 | 8) {
+                continue;
+            }
             classic::label(
                 &mut s,
                 R::new(
@@ -1076,11 +1092,12 @@ impl Rack<'_> {
                 });
             }
         }
-        let x = w.saturating_sub(328);
+        let x = w.saturating_sub(editor);
+        let field_width = editor - 140;
         if let Some(stage) = e.active().stages.get(e.stage) {
             classic::label(
                 &mut s,
-                R::new(x, 83, 310, 24),
+                R::new(x, 83, editor - 18, 24),
                 format!(
                     "{}{} · {}{}",
                     if matches!(stage.filter, Filter::Preamp { .. }) {
@@ -1135,7 +1152,7 @@ impl Rack<'_> {
                 let (name, value) = text.split_once("  ").unwrap_or(("Value", &text));
                 let y = 111 + i as u16 * 24;
                 classic::label(&mut s, R::new(x, y, 108, 24), name, &c.dim, font, false);
-                let r = R::new(x + 113, y, 188, 22);
+                let r = R::new(x + 113, y, field_width, 22);
                 self.frame(&mut s, r, c, 0, true);
                 s.fill(
                     R::new(r.x + 2, r.y + 2, r.width - 4, r.height - 4),
@@ -1144,7 +1161,7 @@ impl Rack<'_> {
                 );
                 classic::label(
                     &mut s,
-                    R::new(r.x + 10, y, 168, 24),
+                    R::new(r.x + 10, y, field_width - 20, 24),
                     value.trim(),
                     &c.accent,
                     font.saturating_sub(2).max(1),
@@ -1155,7 +1172,7 @@ impl Rack<'_> {
                     action: action.into(),
                 });
             }
-            let r = R::new(x + 113, 183, 188, 22);
+            let r = R::new(x + 113, 183, field_width, 22);
             self.frame(&mut s, r, c, 0, true);
             s.fill(
                 R::new(r.x + 2, r.y + 2, r.width - 4, r.height - 4),
@@ -1177,7 +1194,7 @@ impl Rack<'_> {
             };
             classic::label(
                 &mut s,
-                R::new(r.x + 12, r.y, 164, r.height),
+                R::new(r.x + 12, r.y, field_width - 24, r.height),
                 channels,
                 &c.accent,
                 10,
@@ -1188,7 +1205,7 @@ impl Rack<'_> {
                 action: "eq-channels".into(),
             });
             s.hits.push(HitRegion {
-                rect: R::new(x, 83, 310, 24),
+                rect: R::new(x, 83, editor - 18, 24),
                 action: "eq-type".into(),
             });
             self.button(
@@ -2694,7 +2711,13 @@ impl Controller for Rack<'_> {
         self.app.panels.last_area = Rect::new(0, 0, v.columns, v.rows);
         let area = Rect::new(0, 0, v.columns, v.rows);
         let mut buffer = starcore::ratatui::buffer::Buffer::empty(area);
-        if self.app.panels.help && !self.cells && self.paths && v.width >= 720 && v.height >= 360 {
+        let min_width = if self.desktop { NATIVE_MIN_WIDTH } else { 720 };
+        if self.app.panels.help
+            && !self.cells
+            && self.paths
+            && v.width >= min_width
+            && v.height >= 360
+        {
             self.overlay = true;
             let style = starcore::native_surface::style::Style::new(self.palette());
             let r = starcore::help::Guide::native_rect(v.width as u16, v.height as u16);
@@ -2718,7 +2741,7 @@ impl Controller for Rack<'_> {
             ));
             return scene;
         }
-        if self.cells || !self.paths || v.width < 720 || v.height < 360 {
+        if self.cells || !self.paths || v.width < min_width || v.height < 360 {
             self.app.draw(area, &mut buffer);
             self.surface = None;
             return Scene::from_buffer(&buffer, v, self.revision);

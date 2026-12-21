@@ -193,11 +193,11 @@ impl Rack<'_> {
 // coordinate space. Bound supersampling if a tiler forces an extreme aspect.
 fn rack_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
     let (w, h) = (size.width, size.height);
-    let zoom = (720.0 / w.max(1) as f64)
+    let zoom = (f64::from(NATIVE_MIN_WIDTH) / w.max(1) as f64)
         .max(360.0 / h.max(1) as f64)
         .clamp(1.0, 2.0);
     PhysicalSize::new(
-        ((w as f64 * zoom).round() as u32).clamp(720, 16384),
+        ((w as f64 * zoom).round() as u32).clamp(NATIVE_MIN_WIDTH, 16384),
         ((h as f64 * zoom).round() as u32).clamp(360, 16384),
     )
 }
@@ -572,6 +572,43 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
     let revision = owner.queue.lock().unwrap().revision();
     let at = owner.state.position_frames.load(Relaxed);
     let mut painter = SurfaceOverlayRenderer::new("monospace");
+    let padding = rack.padding;
+    rack.padding = RACK_PADDING;
+    for width in [NATIVE_MIN_WIDTH, 586, 640, 688, 719] {
+        rack.scene(Viewport {
+            width,
+            height: 2124,
+            columns: (width / 8) as u16,
+            rows: 132,
+            generation: 1,
+        });
+        let surface = rack.surface.as_ref().expect("native compact rack");
+        surface.validate()?;
+        assert_eq!(surface.width as u32, width - 2 * u32::from(RACK_PADDING));
+        for name in [
+            "shuffle",
+            "repeat",
+            "volume",
+            "eq-preamp",
+            "eq-save-current",
+            "fold:playlist",
+        ] {
+            let hit = surface
+                .hits
+                .iter()
+                .find(|h| h.action == name)
+                .unwrap_or_else(|| panic!("missing {name} at {width}"));
+            let r = hit.rect;
+            assert!(
+                r.width > 0
+                    && surface
+                        .hit(r.x + r.width / 2, r.y + r.height / 2)
+                        .is_some_and(|h| h.action == name),
+                "{name} at {width}"
+            );
+        }
+    }
+    rack.padding = padding;
     for scale in [1u32, 2] {
         let v = Viewport {
             width: 820 * scale,
@@ -682,9 +719,12 @@ mod tests {
         for (window, canvas) in [
             (size(729, 2084), size(729, 2084)),
             (size(720, 360), size(720, 360)),
-            (size(400, 250), size(720, 450)),
+            (size(586, 2124), size(586, 2124)),
+            (size(576, 900), size(576, 900)),
+            (size(575, 900), size(576, 902)),
+            (size(400, 250), size(576, 360)),
             (size(800, 300), size(960, 360)),
-            (size(1, 1), size(720, 360)),
+            (size(1, 1), size(576, 360)),
         ] {
             assert_eq!(rack_size(window), canvas);
         }

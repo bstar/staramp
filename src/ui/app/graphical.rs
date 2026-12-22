@@ -582,7 +582,13 @@ impl Rack<'_> {
             rect,
             action: settings.into(),
         });
-        s.fill(R::new(w - 44, 11, 1, 16), &c.shadow, 0);
+        // Two sharp hairlines give the divider relief without widening the header.
+        use starcore::theme::color::Rgb;
+        let title = Rgb::parse_hex(&c.title).expect("header colour");
+        let light = title.mix(Rgb::new(255, 255, 255), 0.12).to_hex();
+        let shade = title.mix(Rgb::new(0, 0, 0), 0.13).to_hex();
+        s.fill(R::new(w - 44, 11, 1, 16), &light, 0);
+        s.fill(R::new(w - 43, 11, 1, 16), &shade, 0);
         native::close_button(
             s,
             R::new(w - 41, 3, 32, 32),

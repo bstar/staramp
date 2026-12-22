@@ -8,6 +8,7 @@ use std::{
     sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
+use winit::window::CursorIcon;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
@@ -71,6 +72,8 @@ impl App {
             display: None,
             error: None,
             cursor: [0; 2],
+            inside: false,
+            hover: None,
             pressed: None,
             modifiers: ModifiersState::empty(),
             dirty: true,
@@ -168,6 +171,16 @@ impl Rack<'_> {
         }
     }
 
+    fn hover_at_window(&self, cursor: [u32; 2], size: PhysicalSize<u32>) -> Option<Hover> {
+        let x = rack_pixel(cursor[0], size.width, self.viewport.width) as u16;
+        let y = rack_pixel(cursor[1], size.height, self.viewport.height) as u16;
+        hover_at(
+            self.surface.as_ref()?,
+            x.checked_sub(self.inset)?,
+            y.checked_sub(self.inset)?,
+        )
+    }
+
     fn player_strip(&mut self, clock: &mut Clock, motion: bool) -> Result<Surface> {
         let d = self.density;
         let w = self.viewport.width as u16 / d - 2 * self.padding;
@@ -204,6 +217,73 @@ fn rack_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
 
 fn rack_pixel(at: u32, extent: u32, scene: u32) -> u32 {
     at.min(extent.saturating_sub(1)) * scene / extent.max(1)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hover {
+    rect: R,
+    icon: CursorIcon,
+}
+
+fn hover_at(surface: &Surface, x: u16, y: u16) -> Option<Hover> {
+    let hit = surface.hit(x, y)?;
+    let mut rect = hit.rect;
+    let icon = match hit.action.as_str() {
+        "modal" | "eq-plot" | "activity-body" | "am-body" => return None,
+        a if a.starts_with("focus:") || a.ends_with(":body") || a.ends_with(":dismiss") => {
+            return None
+        }
+        "seek" | "volume" => CursorIcon::EwResize,
+        "playlist:scroll-track" => CursorIcon::NsResize,
+        "filter:field" | "eq-frequency" | "eq-gain" | "eq-width" | "eq-preamp" | "am-search" => {
+            CursorIcon::Text
+        }
+        a if a.starts_with("popup:field:") => CursorIcon::Text,
+        a if a.starts_with("eq-band:") => CursorIcon::Grab,
+        _ => CursorIcon::Pointer,
+    };
+    // The title strip sits behind independent album and playlist actions.
+    // Light only the exposed part containing the pointer.
+    if hit.action.starts_with("fold:") {
+        let mut end = rect.x + rect.width;
+        for other in &surface.hits {
+            let r = other.rect;
+            if r.y != rect.y || r.height != rect.height || r == rect {
+                continue;
+            }
+            if r.x > x {
+                end = end.min(r.x);
+            }
+            if r.x + r.width <= x {
+                rect.x = rect.x.max(r.x + r.width);
+            }
+        }
+        rect.width = end.saturating_sub(rect.x);
+    }
+    Some(Hover { rect, icon })
+}
+
+impl Hover {
+    // Tint only the hit rectangle on the freshly rendered frame. The cached
+    // skin stays untouched and partial meter updates retain the same feedback.
+    fn paint(self, image: &mut RgbaImage, inset: u16, accent: [u8; 3]) {
+        let r = self.rect;
+        let x = u32::from(r.x + inset);
+        let y = u32::from(r.y + inset);
+        let right = (x + u32::from(r.width)).min(image.width());
+        let bottom = (y + u32::from(r.height)).min(image.height());
+        for row in y..bottom {
+            for col in x..right {
+                let pixel = image.get_pixel_mut(col, row);
+                let edge = row + 1 == bottom || row == y || col == x || col + 1 == right;
+                let weight = if edge { 96u16 } else { 36 };
+                for (channel, tint) in pixel.0[..3].iter_mut().zip(accent) {
+                    *channel = ((u16::from(*channel) * (256 - weight) + u16::from(tint) * weight)
+                        >> 8) as u8;
+                }
+            }
+        }
+    }
 }
 
 struct Display {
@@ -316,6 +396,8 @@ struct Host<'a> {
     next: Instant,
     dirty: bool,
     cursor: [u32; 2],
+    inside: bool,
+    hover: Option<Hover>,
     pressed: Option<u8>,
     modifiers: ModifiersState,
     last: Option<Snapshot>,
@@ -363,12 +445,20 @@ impl Host<'_> {
             });
             scene.indicator = None;
             // Use the same text shaper and sprite cache on whole and partial frames.
-            let frame = match scene.components.as_slice() {
+            let mut frame = match scene.components.as_slice() {
                 [Component::Surface { surface, .. }] if scene.background == "transparent" => {
                     self.surfaces.render(&RgbaImage::new(w, h), surface)?
                 }
                 _ => self.renderer.render(&scene)?,
             };
+            if self.inside && self.pressed.is_none() {
+                self.hover = self.rack.hover_at_window(self.cursor, size);
+                d.window
+                    .set_cursor(self.hover.map_or(CursorIcon::Default, |h| h.icon));
+            }
+            if let Some(h) = self.hover {
+                h.paint(&mut frame, self.rack.inset, self.rack.palette().accent);
+            }
             d.present(&frame, 0)?;
             self.last = Some(snap);
             self.clock = Clock::default();
@@ -377,9 +467,12 @@ impl Host<'_> {
             let s = self
                 .rack
                 .player_strip(&mut self.clock, !self.reduced_motion)?;
-            let image = self
+            let mut image = self
                 .surfaces
                 .render(&RgbaImage::new(s.width.into(), s.height.into()), &s)?;
+            if let Some(h) = self.hover {
+                h.paint(&mut image, 0, self.rack.palette().accent);
+            }
             d.present(&image, self.rack.inset.into())?;
         }
         Ok(())
@@ -403,6 +496,17 @@ impl Host<'_> {
         };
         let x = rack_pixel(self.cursor[0], display.size.width, v.width);
         let y = rack_pixel(self.cursor[1], display.size.height, v.height);
+        let old_hover = self.hover;
+        if self.inside && action != "drag" {
+            self.hover = self.rack.hover_at_window(self.cursor, display.size);
+            let mut icon = self.hover.map_or(CursorIcon::Default, |h| h.icon);
+            if icon == CursorIcon::Grab && self.pressed == Some(0) {
+                icon = CursorIcon::Grabbing;
+            }
+            if self.hover != old_hover || action != "move" {
+                display.window.set_cursor(icon);
+            }
+        }
         let old = self.rack.skin.hovered.clone();
         self.rack.input(Input::Pointer {
             action: action.into(),
@@ -412,7 +516,7 @@ impl Host<'_> {
             y: (y * u32::from(v.rows) / v.height.max(1)) as u16,
             modifiers: self.mods(),
         });
-        if action != "move" || old != self.rack.skin.hovered {
+        if action != "move" || old != self.rack.skin.hovered || old_hover != self.hover {
             self.dirty = true;
             if let Some(d) = &self.display {
                 d.window.request_redraw();
@@ -496,11 +600,22 @@ impl ApplicationHandler for Host<'_> {
                     })
                 }
             }
-            WindowEvent::Focused(false) => {
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+                self.inside = false;
+                self.hover = None;
+                if let Some(d) = &self.display {
+                    d.window.set_cursor(CursorIcon::Default);
+                }
+                if matches!(event, WindowEvent::CursorLeft { .. }) && self.pressed.is_some() {
+                    self.rack.skin.hovered = None;
+                    self.dirty = true;
+                    return;
+                }
                 self.pressed = None;
                 self.send(Input::CancelPointer)
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.inside = true;
                 self.cursor = [position.x.max(0.) as u32, position.y.max(0.) as u32];
                 if let Some(b) = self.pressed {
                     self.pointer("drag", b)
@@ -599,6 +714,21 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
                 .find(|h| h.action == name)
                 .unwrap_or_else(|| panic!("missing {name} at {width}"));
             let r = hit.rect;
+            let center = [
+                u32::from(r.x + r.width / 2 + rack.inset),
+                u32::from(r.y + r.height / 2 + rack.inset),
+            ];
+            let hover = rack
+                .hover_at_window(center, PhysicalSize::new(width, 2124))
+                .unwrap();
+            assert_eq!(
+                hover.icon,
+                match name {
+                    "volume" => CursorIcon::EwResize,
+                    "eq-preamp" => CursorIcon::Text,
+                    _ => CursorIcon::Pointer,
+                }
+            );
             assert!(
                 r.width > 0
                     && surface
@@ -736,6 +866,35 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_respects_layering_and_stays_inside_the_target() {
+        let mut s = Surface::new(100, 100, "#16181a".into());
+        for (action, rect) in [
+            ("focus:eq", R::new(0, 0, 100, 100)),
+            ("fold:eq", R::new(0, 0, 100, 32)),
+            ("settings:eq", R::new(60, 0, 40, 32)),
+            ("eq-plot", R::new(0, 40, 90, 50)),
+            ("eq-band:1", R::new(10, 60, 16, 16)),
+        ] {
+            s.hits.push(HitRegion {
+                rect,
+                action: action.into(),
+            });
+        }
+        assert_eq!(hover_at(&s, 40, 10).unwrap().rect.width, 60);
+        assert_eq!(hover_at(&s, 80, 10).unwrap().icon, CursorIcon::Pointer);
+        assert!(hover_at(&s, 90, 95).is_none());
+        assert!(hover_at(&s, 45, 55).is_none());
+        let h = hover_at(&s, 12, 64).unwrap();
+        assert_eq!(h.icon, CursorIcon::Grab);
+        let mut frame = RgbaImage::from_pixel(100, 100, starcore::image::Rgba([0, 0, 0, 255]));
+        h.paint(&mut frame, 8, [120, 200, 240]);
+        assert_eq!(frame.get_pixel(17, 68)[0], 0);
+        assert!(frame.get_pixel(18, 68)[0] > frame.get_pixel(19, 69)[0]);
+        assert!(frame.get_pixel(19, 69)[0] > 0);
+        assert_eq!(frame.get_pixel(34, 68)[0], 0);
+    }
+
     #[test]
     fn compact_rack_preserves_geometry_and_scales_input() {
         let size = PhysicalSize::new;

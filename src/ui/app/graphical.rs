@@ -2014,7 +2014,7 @@ impl Rack<'_> {
                 classic::label(
                     &mut s,
                     R::new(x, r.y, 12, row_h),
-                    if active {
+                    if active && !self.desktop {
                         ">"
                     } else if item.unplayable {
                         "!"

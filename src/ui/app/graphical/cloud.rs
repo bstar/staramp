@@ -35,7 +35,7 @@ impl Rack<'_> {
         for &source in sources {
             let text = source.label();
             let width = text.len() as u16 * SWITCH_ADVANCE;
-            let plate = R::new(x - 8, 9, width + 16, 20);
+            let plate = R::new(x - 8, 7, width + 16, 24);
             let active = source == self.app.cloud.source;
             let action = format!("source:{}", source.name());
             let hovered = self.skin.hovered.as_deref() == Some(action.as_str());
@@ -46,10 +46,10 @@ impl Rack<'_> {
             }
             classic::label(
                 s,
-                R::new(x, 7, width + 4, 24),
+                R::new(x, 5, width + 4, 30),
                 text,
                 if active { &c.inset } else { &c.ink },
-                10,
+                11,
                 active,
             );
             s.hits.push(HitRegion {
@@ -62,7 +62,7 @@ impl Rack<'_> {
 
     /// The Apple Music browser, in the playlist's place.
     pub(super) fn cloud_browser(&mut self, w: u16, h: u16, c: &Colors, font: u16) -> Surface {
-        let mut s = self.window(w, h, c, "APPLE MUSIC", font);
+        let mut s = self.window(w, h, c, "APPLE MUSIC");
         let t = self.app.cloud.tunes();
         let crumb = format!("\u{b7} {}", t.breadcrumb());
         classic::label(

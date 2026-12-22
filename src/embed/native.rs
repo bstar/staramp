@@ -102,7 +102,13 @@ pub(crate) fn panel_header(
     width: u16,
     colors: &starcore::native_surface::classic::Colors,
 ) {
-    starcore::native_surface::style::panel_header(surface, width, colors);
+    if width < 14 || surface.height < 38 {
+        return starcore::native_surface::style::panel_header(surface, width, colors);
+    }
+    // Keep the 38px folded footprint and the original title centre at y=19.
+    let strip = R::new(7, 4, width - 14, 30);
+    surface.fill(strip, &colors.title, 2);
+    starcore::native_surface::style::heading_depth(surface, strip, &colors.title, &colors.ink);
 }
 /// A restrained raised edge, independent of the heading's text metrics.
 pub(crate) fn heading_depth(surface: &mut Surface, rect: R, background: &str, ink: &str) {
@@ -463,10 +469,10 @@ pub(super) fn player_surface(
     if artwork.is_some() && state.bit_perfect {
         classic::label(
             &mut s,
-            R::new(w.saturating_sub(218), 7, 108, 24),
+            R::new(w.saturating_sub(218), 5, 94, 30),
             "bit-perfect",
             &c.dim,
-            10,
+            11,
             false,
         );
     }

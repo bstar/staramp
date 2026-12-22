@@ -639,6 +639,15 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
             let s = rack.surface.as_ref().unwrap();
             let button = format!("fold-button:{name}");
             let r = s.hits.iter().find(|h| h.action == button).unwrap().rect;
+            assert_eq!((r.width, r.height), (32 * scale as u16, 32 * scale as u16));
+            let settings = s
+                .hits
+                .iter()
+                .find(|h| h.action.starts_with("settings") && h.rect.y == r.y)
+                .unwrap()
+                .rect;
+            assert_eq!(settings.height, r.height);
+            assert!(settings.x + settings.width < r.x);
             assert!(
                 s.nodes.iter().any(|node| matches!(node,
                     Primitive::Path { rect, color: ink, .. }

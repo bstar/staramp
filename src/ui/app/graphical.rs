@@ -566,7 +566,32 @@ impl Rack<'_> {
             action: action.into(),
         });
     }
-    fn window(&self, w: u16, h: u16, c: &Colors, title: &str, font: u16) -> Surface {
+    // All rack headers share one trailing edge, including folded modules.
+    fn header_controls(&self, s: &mut Surface, c: &Colors, settings: &str, close: &str) {
+        let w = s.width;
+        let rect = R::new(w - 120, 3, 76, 32);
+        classic::label(
+            s,
+            R::new(rect.x + 10, 5, 60, 30),
+            "settings",
+            &c.dim,
+            11,
+            false,
+        );
+        s.hits.push(HitRegion {
+            rect,
+            action: settings.into(),
+        });
+        s.fill(R::new(w - 44, 11, 1, 16), &c.shadow, 0);
+        native::close_button(
+            s,
+            R::new(w - 41, 3, 32, 32),
+            c,
+            close,
+            self.skin.hovered.as_deref() == Some(close),
+        );
+    }
+    fn window(&self, w: u16, h: u16, c: &Colors, title: &str) -> Surface {
         let mut s = Surface::new(w, h, native::hex(self.palette().bg));
         s.background = native::hex(self.palette().bg);
         let focus = match title {
@@ -592,18 +617,6 @@ impl Rack<'_> {
         {
             label(&mut s, &header_colors, title_rect, title, 12, true);
         }
-        classic::label(
-            &mut s,
-            R::new(w.saturating_sub(114), 7, 78, 24),
-            "settings",
-            &c.dim,
-            font.saturating_sub(2),
-            false,
-        );
-        s.hits.push(HitRegion {
-            rect: R::new(w.saturating_sub(118), 7, 82, 24),
-            action: "settings".into(),
-        });
         let action = format!(
             "{}:{}",
             if self.desktop { "fold-button" } else { "close" },
@@ -614,13 +627,7 @@ impl Rack<'_> {
                 _ => "playlist",
             }
         );
-        native::close_button(
-            &mut s,
-            R::new(w - 40, 7, 30, 24),
-            c,
-            &action,
-            self.skin.hovered.as_deref() == Some(&action),
-        );
+        self.header_controls(&mut s, &header_colors, "settings", &action);
         s
     }
     /// The frame and title strip a desktop's deck is set in; the Rack adds
@@ -740,23 +747,11 @@ impl Rack<'_> {
             self.focus_outline(&mut player);
         }
         append(surface, player, 0, 0, 0..player_h, density, "player");
-        classic::label(
-            surface,
-            R::new(w - 114, 7, 70, 24),
-            "settings",
-            &c.dim,
-            10,
-            false,
-        );
-        surface.hits.push(HitRegion {
-            rect: R::new(w - 118, 7, 78, 24),
-            action: "settings:player".into(),
-        });
         if !folded {
             self.source_switch(surface, w, &c);
         }
         surface.hits.push(HitRegion {
-            rect: R::new(7, 7, 154, 24),
+            rect: R::new(7, 3, 154, 32),
             action: "fold:player".into(),
         });
         let action = if self.desktop {
@@ -764,13 +759,7 @@ impl Rack<'_> {
         } else {
             "close:app"
         };
-        native::close_button(
-            surface,
-            R::new(w - 40, 7, 30, 24),
-            &c,
-            action,
-            self.skin.hovered.as_deref() == Some(action),
-        );
+        self.header_controls(surface, &c, "settings:player", action);
         player_h
     }
 
@@ -780,7 +769,7 @@ impl Rack<'_> {
             s.height = 38;
             s.hover_fills.clear();
             // The frame spans the original height; replace it with a compact header frame.
-            s.retain_nodes(|node| node.rect().y < 32 && node.rect().height <= 32);
+            s.retain_nodes(|node| node.rect().y < 34 && node.rect().height <= 32);
             s.hits.retain(|hit| hit.rect.y < 32);
             let header = std::mem::take(&mut s.nodes);
             let width = s.width;
@@ -799,7 +788,7 @@ impl Rack<'_> {
         s.hits.insert(
             0,
             HitRegion {
-                rect: R::new(7, 7, s.width.saturating_sub(140), 24),
+                rect: R::new(7, 3, s.width.saturating_sub(140), 32),
                 action: format!("fold:{name}"),
             },
         );
@@ -831,7 +820,7 @@ impl Rack<'_> {
             ..c.clone()
         };
         let c = &eq_colors;
-        let mut s = self.window(w, EQ_HEIGHT, c, "PARAMETRIC EQUALIZER", font);
+        let mut s = self.window(w, EQ_HEIGHT, c, "PARAMETRIC EQUALIZER");
         let e = &self.app.eq;
         self.button(
             &mut s,
@@ -1246,7 +1235,7 @@ impl Rack<'_> {
     }
 
     fn album(&self, w: u16, c: &Colors, font: u16) -> Surface {
-        let mut s = self.window(w, LEDGER_HEIGHT, c, "ALBUM", font);
+        let mut s = self.window(w, LEDGER_HEIGHT, c, "ALBUM");
         let cloud = self.app.cloud.heard();
         let album = if cloud {
             self.app.cloud.album()
@@ -1505,11 +1494,11 @@ impl Rack<'_> {
             );
         }
         for (left, caption, action) in [
-            (w.saturating_sub(260), "artist ↗", "catalog-artist"),
-            (w.saturating_sub(182), "album ↗", "catalog-album"),
+            (w.saturating_sub(264), "artist ↗", "catalog-artist"),
+            (w.saturating_sub(184), "album ↗", "catalog-album"),
         ] {
-            let rect = R::new(left, 7, 74, 24);
-            classic::label(&mut s, rect, caption, &c.dim, 10, false);
+            let rect = R::new(left - 8, 3, 72, 32);
+            classic::label(&mut s, R::new(left, 5, 64, 30), caption, &c.dim, 11, false);
             s.hits.push(HitRegion {
                 rect,
                 action: action.into(),
@@ -1528,7 +1517,7 @@ impl Rack<'_> {
         snap: &crate::activity::Snapshot,
     ) -> Surface {
         use crate::activity::Provider;
-        let mut s = self.window(w, LEDGER_HEIGHT, c, "ACTIVITY", font);
+        let mut s = self.window(w, LEDGER_HEIGHT, c, "ACTIVITY");
         s.hits.insert(
             0,
             HitRegion {
@@ -1709,7 +1698,7 @@ impl Rack<'_> {
         };
         let c = &playlist_colors;
         let silver = self.palette() == crate::embed::skin::SILVER_PALETTE;
-        let mut s = self.window(w, h, c, "PLAYLIST", font);
+        let mut s = self.window(w, h, c, "PLAYLIST");
         let heading = if self.app.filter_query().trim().is_empty() {
             format!("· {}", self.app.queue.name)
         } else {
@@ -1721,17 +1710,17 @@ impl Rack<'_> {
         };
         classic::label(
             &mut s,
-            R::new(86, 7, w.saturating_sub(500), 24),
-            crate::ui::panels::player::truncate(&heading, usize::from(w.saturating_sub(500) / 8)),
+            R::new(86, 8, w.saturating_sub(444), 24),
+            crate::ui::panels::player::truncate(&heading, usize::from(w.saturating_sub(444) / 8)),
             &crate::embed::skin::tone(&self.palette(), "#bbc6d5", true),
             12,
             false,
         );
         // Match the gaps between the monospace labels, rather than their
         // starting positions: jump is three characters shorter than its peers.
-        const HEADER_ADVANCE: u16 = 6;
-        const HEADER_GAP: u16 = 38;
-        let mut right = w.saturating_sub(114); // settings starts here
+        const HEADER_ADVANCE: u16 = 7;
+        const HEADER_GAP: u16 = 24;
+        let mut right = w.saturating_sub(110); // settings starts here
         for (text, action) in [
             ("gravity", "gravity"),
             ("sorting", "sorting"),
@@ -1739,9 +1728,9 @@ impl Rack<'_> {
         ] {
             let width = text.len() as u16 * HEADER_ADVANCE;
             let x = right.saturating_sub(width + HEADER_GAP);
-            let rect = R::new(x, 7, width + HEADER_GAP / 2, 24);
+            let rect = R::new(x.saturating_sub(8), 3, width + 16, 32);
             right = x;
-            classic::label(&mut s, rect, text, &c.dim, 10, false);
+            classic::label(&mut s, R::new(x, 5, width + 8, 30), text, &c.dim, 11, false);
             s.hits.push(HitRegion {
                 rect,
                 action: action.into(),
@@ -4840,7 +4829,7 @@ impl App {
             let deck = rack.chrome().is_some();
             let (ox, oy) = if deck {
                 let eq = hit_of("fold:eq");
-                (u32::from(eq.x) - 7 * scale, u32::from(eq.y) - 7 * scale)
+                (u32::from(eq.x) - 7 * scale, u32::from(eq.y) - 3 * scale)
             } else {
                 (0, 0)
             };
@@ -4857,16 +4846,16 @@ impl App {
                 let rect = hit_of(action);
                 // Whole-panel focus hits are clipped away when the body is
                 // below the viewport; title-strip hits remain available.
-                let inset = if action == "focus:player" {
-                    0
+                let (dx, dy) = if action == "focus:player" {
+                    (0, 0)
                 } else {
-                    7 * scale
+                    (7 * scale, 3 * scale)
                 };
-                for row in [7, 15, 30] {
+                for row in [4, 19, 33] {
                     assert_eq!(
                         image.get_pixel(
-                            u32::from(rect.x) - inset + 415 * scale,
-                            u32::from(rect.y) - inset + row * scale
+                            u32::from(rect.x) - dx + 415 * scale,
+                            u32::from(rect.y) - dy + row * scale
                         ),
                         // Past the player's source switch and before the
                         // album's header links: plain title strip throughout.
@@ -6596,7 +6585,7 @@ impl App {
             {
                 assert_eq!(
                     (h.rect.width, h.rect.height),
-                    (30 * density as u16, 24 * density as u16)
+                    (32 * density as u16, 32 * density as u16)
                 );
             }
             starcore::terminal_graphics::renderer::render_reference(&scene)?

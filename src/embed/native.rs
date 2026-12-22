@@ -360,6 +360,7 @@ fn player_button(
 }
 
 pub(super) trait PlayerArtwork {
+    fn crossfade(&self) -> Option<bool>;
     fn readout_advance(&self, size: u16) -> Option<u16>;
     fn readout_width(&self, text: &str, size: u16) -> Option<u16>;
     fn readout(&self, s: &mut Surface, rect: R, text: &str, color: &str, size: u16) -> bool;
@@ -818,7 +819,10 @@ pub(super) fn player_surface(
         // slot. Changing its icon must not add a second transport target.
     }
     let compact = artwork.is_some() && w < 720;
-    let (gap, step, toggle_width) = if compact {
+    let fade = artwork.and_then(|art| art.crossfade()).filter(|_| w >= 560);
+    let (gap, step, toggle_width) = if compact && fade.is_some() {
+        (4, 77, 74)
+    } else if compact {
         (10, 88, 82)
     } else if artwork.is_some() {
         (46, 109, 100)
@@ -854,7 +858,23 @@ pub(super) fn player_surface(
             );
         }
     }
-    let volume_w = 130.min(w / 5);
+    let mut volume_w = 130.min(w / 5);
+    if let Some(on) = fade {
+        let x = toggle_x + step + toggle_width + if compact { 4 } else { 9 };
+        let width = if compact { 52 } else { 68 };
+        player_button(
+            artwork,
+            &mut s,
+            R::new(x, controls_y, width, button),
+            &c,
+            "FADE",
+            "crossfade",
+            11,
+            on,
+        );
+        // Reserve both readouts and their gaps before sizing the slider.
+        volume_w = volume_w.min(w.saturating_sub(x + width + pad + 90));
+    }
     let track_gap = 18;
     let volume_font = if artwork.is_some() {
         11

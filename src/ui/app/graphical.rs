@@ -667,6 +667,7 @@ impl Rack<'_> {
         } else {
             0
         };
+        self.skin.crossfade = self.desktop.then(|| self.app.player.crossfade());
         let deck_h = 230.min(h - 40);
         let folded = self.folded.contains("player");
         let player_h = if folded { 38 } else { deck_h + strip };
@@ -749,6 +750,45 @@ impl Rack<'_> {
         append(surface, player, 0, 0, 0..player_h, density, "player");
         if !folded {
             self.source_switch(surface, w, &c);
+            if self.desktop {
+                let left = surface
+                    .hits
+                    .iter()
+                    .filter(|hit| hit.action.starts_with("source:"))
+                    .map(|hit| hit.rect.x + hit.rect.width + 12)
+                    .max()
+                    .unwrap_or(164);
+                let right = w.saturating_sub(if state.bit_perfect { 228 } else { 128 });
+                let output = if crate::audio::relay::enabled() {
+                    "Output · client"
+                } else if self.app.is_mirror() {
+                    "Output · owner"
+                } else {
+                    "Output · local"
+                };
+                let status = self
+                    .app
+                    .audio_output
+                    .as_deref()
+                    .or_else(|| {
+                        self.app
+                            .status
+                            .as_ref()
+                            .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
+                            .map(|(s, _)| s.as_str())
+                    })
+                    .unwrap_or(output);
+                if right > left + 40 {
+                    classic::label(
+                        surface,
+                        R::new(left, 5, right - left, 30),
+                        status,
+                        &c.dim,
+                        11,
+                        false,
+                    );
+                }
+            }
         }
         surface.hits.push(HitRegion {
             rect: R::new(7, 3, 154, 32),
@@ -2352,6 +2392,7 @@ impl Rack<'_> {
             "close:album" => a.handle(Action::ToggleAlbumPanel),
             "close:activity" => a.handle(Action::ToggleHistoryPanel),
             "close:playlist" => a.handle(Action::TogglePlaylistPanel),
+            "crossfade" => a.handle(Action::ToggleCrossfade),
             "repeat" => a.handle(Action::CycleRepeat),
             "shuffle" => a.handle(Action::ToggleShuffle),
             "eq-prev" => a.handle(Action::PrevEqPreset),
@@ -2802,7 +2843,11 @@ impl Controller for Rack<'_> {
         self.inset = pad * density;
         let w = v.width as u16 / density - 2 * pad;
         let h = v.height as u16 / density - 2 * pad;
-        let footer_height = 40u16.saturating_sub(pad).min(h);
+        let footer_height = if self.desktop {
+            0
+        } else {
+            40u16.saturating_sub(pad).min(h)
+        };
         let footer_y = h - footer_height;
         let import_banner = self.app.import_banner();
         let content_bottom = footer_y.saturating_sub(if import_banner.is_some() {
@@ -2874,7 +2919,12 @@ impl Controller for Rack<'_> {
         if self.app.panels.playlist {
             // Fill the remaining rack space above the status footer. Use the
             // unscrolled position so scrolling never changes the module size.
-            let playlist_height = (i32::from(content_bottom) - 8 - y).max(260) as u16;
+            let bottom_gap = if self.desktop && import_banner.is_none() {
+                0
+            } else {
+                8
+            };
+            let playlist_height = (i32::from(content_bottom) - bottom_gap - y).max(260) as u16;
             let s = if self.app.cloud.active() {
                 self.cloud_browser(w, playlist_height, &c, font)
             } else {
@@ -2884,7 +2934,7 @@ impl Controller for Rack<'_> {
             let hh = s.height;
             self.modules.push((Focus::Playlist, y, hh));
             modules.push((s, 0, y, "playlist"));
-            y += i32::from(hh + 8);
+            y += i32::from(hh) + bottom_gap;
         }
         self.max_offset = (y - i32::from(content_bottom)).max(0) as u16;
         self.offset = self.offset.min(self.max_offset);
@@ -2941,141 +2991,128 @@ impl Controller for Rack<'_> {
                 surface.fill(R::new(bar.x + x, bar.y, width, bar.height), &c.accent, 0);
             }
         }
-        // Use the ASCII status model, but lay out native segments in pixels.
-        // A flattened terminal row can clip away the right-hand indicators
-        // when the native and terminal font advances differ.
-        let (shuffled, repeat) = {
-            let queue = self.app.player.queue.lock().unwrap();
-            (queue.shuffled(), queue.repeat())
-        };
-        let segments = status_indicators(
-            self.app.vis.mode,
-            shuffled,
-            repeat,
-            self.app.player.crossfade(),
-        );
-        let advance = 8;
-        let status_width = indicator_width(&segments) * advance;
-        // The footer ends in a slot for STAR/CORE's GPU/CPU badge, which is
-        // drawn in physical pixels; without one the renderer paints it over
-        // the window's corner, across the last status toggle.
-        let badge = if self.desktop {
-            0
+        let indicator = if self.desktop {
+            None
         } else {
-            BADGE_WIDTH.div_ceil(density)
-        };
-        let status_x = w.saturating_sub(status_width + 8 + badge + BADGE_GAP);
-        let indicator = {
-            // The badge's right edge meets the footer's 8 px margin.
-            let right = self.inset + (w - 8) * density;
-            starcore::native_surface::PixelRect::new(
-                right - BADGE_WIDTH,
-                self.inset + footer_y * density,
-                BADGE_SLOT,
-                footer_height * density,
-            )
-        };
-        classic::label(
-            &mut surface,
-            R::new(8, footer_y, 64, footer_height),
-            "? help",
-            &c.accent,
-            font,
-            false,
-        );
-        let theme = format!(
-            "Theme: {}",
-            if self.reference_colors {
-                "Classic"
-            } else {
-                &self.app.look.theme.name
-            }
-        );
-        let theme_width = (theme.width() as u16 * advance).min(status_x.saturating_sub(104));
-        let theme_rect = R::new(88, footer_y, theme_width, footer_height);
-        classic::label(&mut surface, theme_rect, theme, &c.ink, font, false);
-        surface.hits.push(HitRegion {
-            rect: theme_rect,
-            action: "theme-next".into(),
-        });
-        let message_x = 88 + theme_width + 24;
-        let mut x = status_x;
-        for (index, (text, lit)) in segments.iter().enumerate() {
-            if index > 0 {
-                let width = SEPARATOR.width() as u16 * advance;
+            // Use the ASCII status model, but lay out native segments in pixels.
+            // A flattened terminal row can clip away the right-hand indicators
+            // when the native and terminal font advances differ.
+            let (shuffled, repeat) = {
+                let queue = self.app.player.queue.lock().unwrap();
+                (queue.shuffled(), queue.repeat())
+            };
+            let segments = status_indicators(
+                self.app.vis.mode,
+                shuffled,
+                repeat,
+                self.app.player.crossfade(),
+            );
+            let advance = 8;
+            let status_width = indicator_width(&segments) * advance;
+            // The footer ends in a slot for STAR/CORE's GPU/CPU badge, which is
+            // drawn in physical pixels; without one the renderer paints it over
+            // the window's corner, across the last status toggle.
+            let badge = BADGE_WIDTH.div_ceil(density);
+            let status_x = w.saturating_sub(status_width + 8 + badge + BADGE_GAP);
+            let indicator = {
+                // The badge's right edge meets the footer's 8 px margin.
+                let right = self.inset + (w - 8) * density;
+                starcore::native_surface::PixelRect::new(
+                    right - BADGE_WIDTH,
+                    self.inset + footer_y * density,
+                    BADGE_SLOT,
+                    footer_height * density,
+                )
+            };
+            classic::label(
+                &mut surface,
+                R::new(8, footer_y, 64, footer_height),
+                "? help",
+                &c.accent,
+                font,
+                false,
+            );
+            let theme = format!(
+                "Theme: {}",
+                if self.reference_colors {
+                    "Classic"
+                } else {
+                    &self.app.look.theme.name
+                }
+            );
+            let theme_width = (theme.width() as u16 * advance).min(status_x.saturating_sub(104));
+            let theme_rect = R::new(88, footer_y, theme_width, footer_height);
+            classic::label(&mut surface, theme_rect, theme, &c.ink, font, false);
+            surface.hits.push(HitRegion {
+                rect: theme_rect,
+                action: "theme-next".into(),
+            });
+            let message_x = 88 + theme_width + 24;
+            let mut x = status_x;
+            for (index, (text, lit)) in segments.iter().enumerate() {
+                if index > 0 {
+                    let width = SEPARATOR.width() as u16 * advance;
+                    classic::label(
+                        &mut surface,
+                        R::new(x, footer_y, width, footer_height),
+                        SEPARATOR,
+                        &c.dim,
+                        font,
+                        false,
+                    );
+                    x += width;
+                }
+                let width = text.width() as u16 * advance;
+                let ink = if palette == crate::embed::skin::REFERENCE_PALETTE {
+                    if *lit {
+                        c.accent.clone()
+                    } else {
+                        c.dim.clone()
+                    }
+                } else {
+                    hex(if *lit {
+                        self.app.look.theme.transport_toggle_on_fg
+                    } else {
+                        self.app.look.theme.transport_toggle_off_fg
+                    })
+                };
                 classic::label(
                     &mut surface,
                     R::new(x, footer_y, width, footer_height),
-                    SEPARATOR,
-                    &c.dim,
+                    text,
+                    &ink,
                     font,
                     false,
                 );
                 x += width;
             }
-            let width = text.width() as u16 * advance;
-            let ink = if palette == crate::embed::skin::REFERENCE_PALETTE {
-                if *lit {
-                    c.accent.clone()
-                } else {
-                    c.dim.clone()
-                }
-            } else {
-                hex(if *lit {
-                    self.app.look.theme.transport_toggle_on_fg
-                } else {
-                    self.app.look.theme.transport_toggle_off_fg
-                })
-            };
-            classic::label(
-                &mut surface,
-                R::new(x, footer_y, width, footer_height),
-                text,
-                &ink,
-                font,
-                false,
-            );
-            x += width;
-        }
-        if let Some(status) = self
-            .app
-            .audio_output
-            .as_deref()
-            .or_else(|| {
+            if let Some(status) = self.app.audio_output.as_deref().or_else(|| {
                 self.app
                     .status
                     .as_ref()
                     .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
                     .map(|(s, _)| s.as_str())
-            })
-            .or_else(|| {
-                self.desktop.then_some(if crate::audio::relay::enabled() {
-                    "Output · client"
-                } else if self.app.is_mirror() {
-                    "Output · owner"
-                } else {
-                    "Output · local"
-                })
-            })
-        {
-            classic::label(
-                &mut surface,
-                R::new(
-                    message_x,
-                    footer_y,
-                    status_x.saturating_sub(message_x + 16),
-                    footer_height,
-                ),
-                status,
-                &c.dim,
-                font,
-                false,
-            );
-        }
-        surface.hits.push(HitRegion {
-            rect: R::new(0, footer_y, 72, footer_height),
-            action: "help".into(),
-        });
+            }) {
+                classic::label(
+                    &mut surface,
+                    R::new(
+                        message_x,
+                        footer_y,
+                        status_x.saturating_sub(message_x + 16),
+                        footer_height,
+                    ),
+                    status,
+                    &c.dim,
+                    font,
+                    false,
+                );
+            }
+            surface.hits.push(HitRegion {
+                rect: R::new(0, footer_y, 72, footer_height),
+                action: "help".into(),
+            });
+            Some(indicator)
+        };
         // Paint artwork into the same surface as the rack, before dialogs.
         // A separate image layer had to disappear whenever a modal opened,
         // making every import step visibly repaint the album pane.
@@ -3286,7 +3323,7 @@ impl Controller for Rack<'_> {
             },
             surface: padded(surface.clone(), self.inset),
         });
-        scene.indicator = Some(indicator);
+        scene.indicator = indicator;
         if !self.skins
             && !self.overlay
             && self.app.panels.album
@@ -3471,10 +3508,11 @@ impl Controller for Rack<'_> {
                                 .map(|(_, start, _)| *start as u16)
                                 .unwrap_or(238);
                             let end = *start + i32::from(*height);
+                            let bottom = self.rack_height() - if self.desktop { 0 } else { 40 };
                             if *start - i32::from(self.offset) < i32::from(top) {
                                 self.offset = (*start - i32::from(top)).max(0) as u16;
-                            } else if end - i32::from(self.offset) > self.rack_height() - 40 {
-                                self.offset = (end - self.rack_height() + 40).max(0) as u16;
+                            } else if end - i32::from(self.offset) > bottom {
+                                self.offset = (end - bottom).max(0) as u16;
                             }
                             self.offset = self.offset.min(self.max_offset);
                         } else if self.app.panels.focus == Focus::Player {
@@ -3586,7 +3624,7 @@ impl Controller for Rack<'_> {
                                 || hit.action.starts_with("fold-button:")
                                 || matches!(
                                     hit.action.as_str(),
-                                    "close:app" | "theme-next" | "help"
+                                    "close:app" | "theme-next" | "help" | "crossfade"
                                 )
                         })
                         .map(|hit| hit.action.clone())

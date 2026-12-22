@@ -294,6 +294,7 @@ pub(crate) struct PlayerSkin {
     palette: Option<Palette>,
     density: u16,
     rigid: bool,
+    pub crossfade: Option<bool>,
     pub hovered: Option<String>,
     pub pressed: Option<String>,
     pub focused: Option<String>,
@@ -436,6 +437,7 @@ impl PlayerSkin {
             palette: None,
             density: 1,
             rigid: false,
+            crossfade: None,
             hovered: None,
             pressed: None,
             focused: None,
@@ -789,6 +791,9 @@ pub(crate) fn density(width: u16, height: u16, graphics: GraphicsConfig) -> u16 
     }
 }
 impl native::PlayerArtwork for PlayerSkin {
+    fn crossfade(&self) -> Option<bool> {
+        self.crossfade
+    }
     fn cached_bar(&self, surface: &mut Surface, rect: PixelRect, texture: native::SeekTexture) {
         seek_texture(surface, rect, self.density, texture);
     }

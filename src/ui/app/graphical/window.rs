@@ -129,6 +129,7 @@ struct Snapshot {
     overlay: bool,
     volume: f32,
     relay: bool,
+    crossfade: bool,
     eq_enabled: bool,
     filter: String,
 }
@@ -166,6 +167,7 @@ impl Rack<'_> {
             overlay: a.overlay_open(),
             volume: a.player.volume(),
             relay: crate::audio::relay::enabled(),
+            crossfade: a.player.crossfade(),
             eq_enabled: a.eq.enabled,
             filter: a.filter_query().to_owned(),
         }
@@ -698,11 +700,18 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
             generation: 1,
         });
         let surface = rack.surface.as_ref().expect("native compact rack");
+        assert!(!surface
+            .hits
+            .iter()
+            .any(|h| matches!(h.action.as_str(), "help" | "theme-next")));
+        let (_, top, height) = rack.modules.last().unwrap();
+        assert_eq!(*top + i32::from(*height), rack.rack_height());
         surface.validate()?;
         assert_eq!(surface.width as u32, width - 2 * u32::from(RACK_PADDING));
         for name in [
             "shuffle",
             "repeat",
+            "crossfade",
             "volume",
             "eq-preamp",
             "eq-save-current",

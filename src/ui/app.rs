@@ -3416,7 +3416,7 @@ impl App {
         let mut folded: Vec<String> = self.queue.folded.iter().cloned().collect();
         folded.sort();
         crate::view::View {
-            filter: self.edit.words.clone(),
+            filter: Some(self.edit.words.clone()),
             playlist_name: self.queue.name.clone(),
             playlist_path: self
                 .queue
@@ -3453,8 +3453,8 @@ impl App {
         }
         self.queue.source =
             (!v.playlist_path.is_empty()).then(|| std::path::PathBuf::from(&v.playlist_path));
-        if self.edit.words != v.filter {
-            self.edit.words.clone_from(&v.filter);
+        if let Some(filter) = v.filter.as_ref().filter(|f| **f != self.edit.words) {
+            self.edit.words.clone_from(filter);
             self.saving.filter_dirty = true;
             self.filter_changed();
         }

@@ -24,9 +24,9 @@ pub struct View {
     /// The file it was loaded from, so whichever instance ends up writing the
     /// session file can name it. Empty when the queue came from the library.
     pub playlist_path: String,
-    /// Committed playlist query. Drafts stay local to the editor.
-    #[serde(default)]
-    pub filter: String,
+    /// Missing on older peers. Only an explicit empty string clears a filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
     /// The track the cursor is on, by URI.
     ///
     /// Not a position. Two windows agree on the track; they do not agree on
@@ -74,6 +74,16 @@ pub fn shared() -> Shared {
 /// already published does not make every other window think there is news.
 pub fn publish(shared: &Shared, next: &View) -> u64 {
     let mut held = shared.lock().unwrap();
+    // A legacy window may send cursor or panel changes while a newer
+    // window has a filter. Merge those changes without losing the query.
+    let mut merged;
+    let next = if next.filter.is_none() && held.filter.is_some() {
+        merged = next.clone();
+        merged.filter.clone_from(&held.filter);
+        &merged
+    } else {
+        next
+    };
     if held.differs(next) {
         let revision = held.revision + 1;
         *held = next.clone();
@@ -115,7 +125,7 @@ mod tests {
     fn a_view() -> View {
         View {
             playlist_name: "1995".into(),
-            filter: String::new(),
+            filter: Some(String::new()),
             playlist_path: "/music/1995.m3u".into(),
             cursor: "Angra/Rebirth/02.flac".into(),
             folded: vec!["holy land".into()],
@@ -143,13 +153,20 @@ mod tests {
         let mut v = a_view();
         let mut old = serde_json::to_value(&v).unwrap();
         old.as_object_mut().unwrap().remove("filter");
-        assert_eq!(serde_json::from_value::<View>(old).unwrap(), v);
+        let mut legacy = serde_json::from_value::<View>(old).unwrap();
+        assert!(legacy.filter.is_none());
         assert_eq!(publish(&shared, &v), 1);
-        v.filter = "Spandau Ballet".into();
+        v.filter = Some("Spandau Ballet".into());
         assert_eq!(publish(&shared, &v), 2);
         assert_eq!(shared.lock().unwrap().filter, v.filter);
-        v.filter.clear();
-        assert_eq!(publish(&shared, &v), 3);
+        assert_eq!(publish(&shared, &legacy), 2);
+        legacy.cursor.clear();
+        assert_eq!(publish(&shared, &legacy), 3);
+        assert_eq!(shared.lock().unwrap().filter, v.filter);
+        v.cursor.clear();
+        v.filter = Some(String::new());
+        assert_eq!(publish(&shared, &v), 4);
+        assert_eq!(shared.lock().unwrap().filter.as_deref(), Some(""));
     }
 
     #[test]

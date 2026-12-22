@@ -4361,11 +4361,11 @@ impl App {
             // restoring a stopped session. Unsubmitted text stays local.
             rack.app.open_filter_box();
             rack.app.filter_paste("Hellfire");
-            assert!(rack.app.view_now().filter.is_empty());
+            assert_eq!(rack.app.view_now().filter.as_deref(), Some(""));
             rack.app
                 .filter_type(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             let shared = rack.app.view_now();
-            assert_eq!(shared.filter, "Hellfire");
+            assert_eq!(shared.filter.as_deref(), Some("Hellfire"));
             rack.app.edit.words.clear();
             rack.app.adopt_view(&shared);
             assert_eq!(rack.app.filter_query(), "Hellfire");
@@ -6762,6 +6762,10 @@ impl App {
             rack.scene(v);
             assert_eq!(rack.app.queue.matched_count, 1);
             click(&mut rack, "filter:apply");
+            // An older playback owner echoes the shared view without a filter.
+            let mut legacy = serde_json::to_value(rack.app.view_now())?;
+            legacy.as_object_mut().unwrap().remove("filter");
+            rack.app.adopt_view(&serde_json::from_value(legacy)?);
             rack.scene(v);
             assert!(rack.app.edit.typing.is_none());
             assert_eq!(rack.app.edit.words, "Artist Song 4");

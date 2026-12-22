@@ -993,6 +993,7 @@ mod tests {
             volume: 1.0,
             cursor: 0,
             filter: String::new(),
+            view_only: false,
             folded: Vec::new(),
             album_order: Vec::new(),
             journey_order: Vec::new(),
@@ -1774,6 +1775,7 @@ struct Saving {
     /// The settings as the file last had them, to diff against.
     saved: Remembered,
     last_written: Instant,
+    filter_dirty: bool,
 }
 
 enum AuthInput {
@@ -2495,9 +2497,14 @@ impl App {
                 self.edit.gen = self.edit.gen.wrapping_add(1);
             }
             Edit::Submit => {
+                self.saving.filter_dirty |= self.edit.words != input.text().trim();
                 self.edit.words = input.text().trim().to_owned();
                 self.edit.typing = None;
                 self.edit.gen = self.edit.gen.wrapping_add(1);
+                // Publish before a panel can close between input and the next tick.
+                if self.is_mirror() && self.session.seen != 0 {
+                    self.sync_view();
+                }
                 self.note(if self.edit.words.is_empty() {
                     "filter cleared".into()
                 } else {
@@ -3231,6 +3238,7 @@ impl App {
                 pending: std::collections::BTreeMap::new(),
                 saved: Remembered::from_config(cfg),
                 last_written: Instant::now(),
+                filter_dirty: false,
             },
             fx: Effects::from_config(cfg),
 
@@ -3408,6 +3416,7 @@ impl App {
         let mut folded: Vec<String> = self.queue.folded.iter().cloned().collect();
         folded.sort();
         crate::view::View {
+            filter: self.edit.words.clone(),
             playlist_name: self.queue.name.clone(),
             playlist_path: self
                 .queue
@@ -3444,6 +3453,11 @@ impl App {
         }
         self.queue.source =
             (!v.playlist_path.is_empty()).then(|| std::path::PathBuf::from(&v.playlist_path));
+        if self.edit.words != v.filter {
+            self.edit.words.clone_from(&v.filter);
+            self.saving.filter_dirty = true;
+            self.filter_changed();
+        }
         self.queue.folded = v.folded.iter().cloned().collect();
         self.queue.fold_gen = self.queue.fold_gen.wrapping_add(1);
         // Panel *intent*. Whether a panel actually appears is still decided by
@@ -3845,21 +3859,26 @@ impl App {
         }
 
         self.player.set_volume(s.volume);
-        if let Some(i) = self.player.queue.lock().unwrap().current_index() {
-            self.player.send(Command::PlayIndex(i));
+        if !s.view_only {
+            if let Some(i) = self.player.queue.lock().unwrap().current_index() {
+                self.player.send(Command::PlayIndex(i));
+            }
+            // Seek once the track is open. The command bus is ordered, so this
+            // lands after the track change rather than racing it.
+            self.player
+                .send(Command::SeekTo(session::resume_position(s.position)));
+            self.player.send(Command::Pause);
         }
-        // Seek once the track is open. The command bus is ordered, so this
-        // lands after the track change rather than racing it.
-        self.player
-            .send(Command::SeekTo(session::resume_position(s.position)));
-        self.player.send(Command::Pause);
-
-        // Open on the playing track and put it at the top of the viewport. The
-        // queue order stays untouched, while the songs coming next remain in
-        // view instead of being hidden above the bottom-anchored cursor.
+        // A filtered view can select a different song from the one playing.
+        // Restore its cursor and let the row model resolve hidden tracks.
         let playing = self.player.queue.lock().unwrap().view_cursor();
         let len = self.player.queue.lock().unwrap().len();
-        self.queue.cursor = playing.min(len.saturating_sub(1));
+        let target = if s.filter.is_empty() {
+            playing
+        } else {
+            s.cursor
+        };
+        self.queue.cursor = target.min(len.saturating_sub(1));
         self.queue.scroll = usize::MAX;
         // Say when the playlist could not be brought back. Resuming the track
         // into whatever queue happened to be built is defensible, but doing it
@@ -3883,10 +3902,8 @@ impl App {
 
     /// Capture the current state, if there is anything worth capturing.
     fn snapshot(&self) -> Option<Session> {
-        // Nothing playing means nothing to come back to. Saving anyway leaves a
-        // placeholder that `worth_resuming` rejects but that still looks like a
-        // live session on disk.
-        if self.player.state.state() == PlayState::Stopped {
+        let view_only = self.player.state.state() == PlayState::Stopped;
+        if view_only && self.edit.words.is_empty() {
             return None;
         }
         let q = self.player.queue.lock().unwrap();
@@ -3930,6 +3947,7 @@ impl App {
             volume: self.player.volume(),
             cursor: self.queue.cursor,
             filter: self.edit.words.clone(),
+            view_only,
             album_order: q_manual,
             journey_order: q_journey,
             journey_source_hash: q_journey_source_hash,
@@ -3958,13 +3976,34 @@ impl App {
         if self.cloud.live.is_some() {
             return self.flush_settings();
         }
-        if !force && self.saving.last_written.elapsed() < Duration::from_secs(5) {
+        if self.over.resume.is_some() {
+            return;
+        }
+        if !force
+            && !self.saving.filter_dirty
+            && self.saving.last_written.elapsed() < Duration::from_secs(5)
+        {
             return;
         }
         self.saving.last_written = Instant::now();
         self.flush_settings();
+        let filter_changed = std::mem::take(&mut self.saving.filter_dirty);
         if let Some(s) = self.snapshot() {
             let _ = s.save();
+        } else if filter_changed && self.edit.words.is_empty() {
+            // Clearing a stopped filter must not bring it back on next launch.
+            if let Some(mut saved) = Session::load().filter(|s| {
+                !s.filter.is_empty()
+                    && s.playlist == self.queue.source
+                    && s.playlist_name == self.queue.name
+            }) {
+                if saved.view_only {
+                    Session::clear();
+                } else {
+                    saved.filter.clear();
+                    let _ = saved.save();
+                }
+            }
         }
     }
 
@@ -7452,6 +7491,7 @@ impl App {
             }
         }
         if !self.edit.words.is_empty() {
+            self.saving.filter_dirty = true;
             self.edit.words.clear();
             self.edit.typing = None;
             self.edit.gen = self.edit.gen.wrapping_add(1);

@@ -35,6 +35,9 @@ pub struct Session {
     /// The submitted playlist filter, excluding any unfinished edit.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub filter: String,
+    /// A stopped filtered queue restores its view without opening a track.
+    #[serde(default)]
+    pub view_only: bool,
     /// Records folded shut in the playlist, by album title, lower case.
     ///
     /// The title alone, without the artist that only ever exists to separate
@@ -96,14 +99,18 @@ impl Session {
 
     /// Is this worth offering to resume?
     ///
-    /// A track barely started is not worth interrupting startup for -- you would
+    /// An applied filter is resumable independently of the playback clock.
+    /// Otherwise a track barely started is not worth interrupting startup for -- you would
     /// have pressed play anyway -- and one essentially finished would resume
     /// into its last second.
     pub fn worth_resuming(&self) -> bool {
         if self.uri.is_empty() || self.total == 0 {
             return false;
         }
-        if self.position < 5.0 {
+        if !self.filter.trim().is_empty() {
+            return true;
+        }
+        if self.view_only || self.position < 5.0 {
             return false;
         }
         if self.duration > 0.0 && self.position > self.duration - 5.0 {
@@ -143,12 +150,19 @@ impl Session {
                     }
                 )
             });
-        let parts: Vec<String> = [folded, arranged, journey].into_iter().flatten().collect();
+        let filter = (!self.filter.is_empty()).then(|| format!("Filter: {}", self.filter));
+        let parts: Vec<String> = [filter, folded, arranged, journey]
+            .into_iter()
+            .flatten()
+            .collect();
         (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
     }
 
     /// One line for the prompt.
     pub fn describe(&self) -> String {
+        if self.view_only {
+            return "Filtered playlist".into();
+        }
         let who = match (self.artist.is_empty(), self.title.is_empty()) {
             (false, false) => format!("{} — {}", self.artist, self.title),
             (true, false) => self.title.clone(),
@@ -158,6 +172,12 @@ impl Session {
     }
 
     pub fn describe_context(&self) -> String {
+        if self.view_only {
+            return format!(
+                "{} · {} tracks before filtering",
+                self.playlist_name, self.total
+            );
+        }
         format!(
             "{} · track {} of {}",
             self.playlist_name,
@@ -211,6 +231,7 @@ mod tests {
             volume: 0.8,
             cursor: 41,
             filter: String::new(),
+            view_only: false,
             folded: Vec::new(),
             album_order: Vec::new(),
             journey_order: Vec::new(),
@@ -224,6 +245,19 @@ mod tests {
     #[test]
     fn a_track_in_progress_is_worth_resuming() {
         assert!(sample().worth_resuming());
+    }
+
+    #[test]
+    fn submitted_filters_survive_short_and_stopped_sessions() {
+        let mut s = sample();
+        s.position = 0.;
+        s.filter = "Hellfire".into();
+        assert!(s.worth_resuming());
+        s.view_only = true;
+        assert!(s.worth_resuming());
+        assert!(s.describe_view().unwrap().contains("Hellfire"));
+        s.filter.clear();
+        assert!(!s.worth_resuming());
     }
 
     #[test]
@@ -307,7 +341,10 @@ mod tests {
         assert!((back.position - s.position).abs() < 1e-6);
         assert_eq!(back.shuffle, s.shuffle);
         assert_eq!(back.journey_tracks, s.journey_tracks);
-        assert_eq!(back.describe_view().as_deref(), Some("wander journey"));
+        assert_eq!(
+            back.describe_view().as_deref(),
+            Some("Filter: Spandau Ballet · wander journey")
+        );
     }
 
     #[test]

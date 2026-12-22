@@ -24,6 +24,9 @@ pub struct View {
     /// The file it was loaded from, so whichever instance ends up writing the
     /// session file can name it. Empty when the queue came from the library.
     pub playlist_path: String,
+    /// Committed playlist query. Drafts stay local to the editor.
+    #[serde(default)]
+    pub filter: String,
     /// The track the cursor is on, by URI.
     ///
     /// Not a position. Two windows agree on the track; they do not agree on
@@ -49,6 +52,7 @@ impl View {
         self.cursor != other.cursor
             || self.playlist_name != other.playlist_name
             || self.playlist_path != other.playlist_path
+            || self.filter != other.filter
             || self.folded != other.folded
             || self.show_album != other.show_album
             || self.show_equalizer != other.show_equalizer
@@ -111,6 +115,7 @@ mod tests {
     fn a_view() -> View {
         View {
             playlist_name: "1995".into(),
+            filter: String::new(),
             playlist_path: "/music/1995.m3u".into(),
             cursor: "Angra/Rebirth/02.flac".into(),
             folded: vec!["holy land".into()],
@@ -130,6 +135,21 @@ mod tests {
         assert!(!a.differs(&b), "the same view, counted differently");
         b.cursor = "somewhere/else.flac".into();
         assert!(a.differs(&b));
+    }
+
+    #[test]
+    fn filter_changes_publish_and_old_views_still_load() {
+        let shared = shared();
+        let mut v = a_view();
+        let mut old = serde_json::to_value(&v).unwrap();
+        old.as_object_mut().unwrap().remove("filter");
+        assert_eq!(serde_json::from_value::<View>(old).unwrap(), v);
+        assert_eq!(publish(&shared, &v), 1);
+        v.filter = "Spandau Ballet".into();
+        assert_eq!(publish(&shared, &v), 2);
+        assert_eq!(shared.lock().unwrap().filter, v.filter);
+        v.filter.clear();
+        assert_eq!(publish(&shared, &v), 3);
     }
 
     #[test]

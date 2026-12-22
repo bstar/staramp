@@ -53,29 +53,35 @@ impl Rack<'_> {
         let width = 760.min(s.width - 32);
         let inner = width - 40;
         let mut rows = Vec::new();
-        if !session.artist.is_empty() {
-            rows.push((session.artist.clone(), c.accent.clone(), true));
+        if session.view_only {
+            rows.push((session.describe(), c.accent.clone(), true));
+        } else {
+            if !session.artist.is_empty() {
+                rows.push((session.artist.clone(), c.accent.clone(), true));
+            }
+            rows.push((
+                if session.title.is_empty() {
+                    session.uri.clone()
+                } else {
+                    session.title.clone()
+                },
+                c.ink.clone(),
+                true,
+            ));
         }
-        rows.push((
-            if session.title.is_empty() {
-                session.uri.clone()
-            } else {
-                session.title.clone()
-            },
-            c.ink.clone(),
-            true,
-        ));
         rows.push((String::new(), c.dim.clone(), false));
         rows.push((session.describe_context(), c.ink.clone(), false));
-        rows.push((
-            format!(
-                "Position {} / {}",
-                crate::ui::digits::clock(session.position),
-                crate::ui::digits::clock(session.duration)
-            ),
-            c.accent.clone(),
-            false,
-        ));
+        if !session.view_only {
+            rows.push((
+                format!(
+                    "Position {} / {}",
+                    crate::ui::digits::clock(session.position),
+                    crate::ui::digits::clock(session.duration)
+                ),
+                c.accent.clone(),
+                false,
+            ));
+        }
         rows.push((
             format!(
                 "Saved {}",

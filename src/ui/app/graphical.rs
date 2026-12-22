@@ -4357,6 +4357,33 @@ impl App {
             let fold_gen = rack.app.queue.fold_gen;
             let cursor = rack.app.queue.cursor;
             let scroll = rack.app.queue.scroll;
+            // A submitted filter survives both joining the live view and
+            // restoring a stopped session. Unsubmitted text stays local.
+            rack.app.open_filter_box();
+            rack.app.filter_paste("Hellfire");
+            assert!(rack.app.view_now().filter.is_empty());
+            rack.app
+                .filter_type(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            let shared = rack.app.view_now();
+            assert_eq!(shared.filter, "Hellfire");
+            rack.app.edit.words.clear();
+            rack.app.adopt_view(&shared);
+            assert_eq!(rack.app.filter_query(), "Hellfire");
+            rack.app.save_session(true);
+            let stopped = crate::session::Session::load().expect("stopped filtered queue");
+            assert!(stopped.view_only && stopped.worth_resuming());
+            rack.app.edit.words.clear();
+            rack.app.offer_resume(stopped);
+            rack.app.accept_resume();
+            rack.app.prepare_playlist_rows();
+            assert_eq!(rack.app.queue.matched_count, 1);
+            assert_eq!(rack.app.player.state.state(), PlayState::Stopped);
+            rack.app.open_filter_box();
+            rack.app.edit.typing.as_mut().unwrap().clear();
+            rack.app
+                .filter_type(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            rack.app.save_session(true);
+            assert!(crate::session::Session::load().is_none());
             let text = |rack: &Rack<'_>| {
                 let surface = rack.surface.as_ref().unwrap();
                 let start = surface

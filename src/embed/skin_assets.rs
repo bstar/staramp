@@ -581,6 +581,7 @@ pub(super) const MINIMAL_LABELS: &[(&str, u16, u16, u16)] = &[
     ("REVERT", 768, 44, 22),
     ("CANCEL", 792, 44, 22),
     ("APPLY", 816, 37, 22),
+    ("FADE", 840, 30, 22),
 ];
 
 pub(super) struct ReadoutCell {

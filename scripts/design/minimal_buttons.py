@@ -17,9 +17,9 @@ def export(name, width, height, body):
 
 
 labels = json.loads((OUT / 'fixed-labels.json').read_text())[5:]
-# EQ profile controls use the same lettering as the rest of the Minimal buttons.
+# EQ profile controls and crossfade use the same lettering as the rest of the Minimal buttons.
 labels += [(label, 0, 0, 0) for label in
-           ['SAVE', 'LOAD', 'NEW', 'RENAME', 'REVERT', 'CANCEL', 'APPLY']]
+           ['SAVE', 'LOAD', 'NEW', 'RENAME', 'REVERT', 'CANCEL', 'APPLY', 'FADE']]
 rows, body = [], []
 for index, (label, _, _, _) in enumerate(labels):
     width = len(label) * 7 + 2

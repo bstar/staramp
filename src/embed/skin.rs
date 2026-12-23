@@ -1679,7 +1679,7 @@ mod tests {
         assert!(focused.assets.is_empty());
     }
     #[test]
-    fn eq_button_ink_is_centered_in_hover_outlines_at_both_densities() {
+    fn button_ink_is_centered_in_hover_outlines_at_both_densities() {
         let mut skin = PlayerSkin::new().unwrap();
         for density in [1, 2] {
             skin.prepare(&SILVER_PALETTE, density, true).unwrap();
@@ -1690,6 +1690,8 @@ mod tests {
                 .2;
             let atlas = starcore::image::load_from_memory(png).unwrap().to_rgba8();
             for (text, width) in [
+                ("FADE", 52),
+                ("FADE", 68),
                 ("SAVE", 64),
                 ("SAVE AS", 88),
                 ("IMPORT", 82),

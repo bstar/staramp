@@ -203,6 +203,7 @@ enum Setting {
     AudioCompatibility,
     Animations,
     LoadPlaylist,
+    ReloadLibrary,
     EqEnabled,
     EqPreset,
     EqSaveProfile,
@@ -9107,6 +9108,7 @@ impl App {
                             Row::action("save the playlist\u{2026}"),
                             Setting::SavePlaylist,
                         ),
+                        (Row::action("reload library"), Setting::ReloadLibrary),
                     ],
                 )
             }
@@ -10108,6 +10110,10 @@ impl App {
             Setting::OpenAlbumCatalog => {
                 self.over.settings = None;
                 return self.open_catalog(crate::library::art::CatalogTarget::Album);
+            }
+            Setting::ReloadLibrary => {
+                self.over.settings = None;
+                return self.handle(Action::LoadLibrary);
             }
             Setting::LoadPlaylist => {
                 self.over.settings = None;

@@ -5897,6 +5897,9 @@ impl App {
                 let settings = rack.app.over.settings.as_ref().expect(name);
                 assert_eq!(settings.panel, focus);
                 assert_eq!(settings.kind, Overlay::Settings);
+                if focus == Focus::Playlist {
+                    assert!(settings.items.contains(&Setting::ReloadLibrary));
+                }
                 assert!(rack.folded.is_empty());
                 rack.scene(viewport);
                 assert!(rack.overlay);

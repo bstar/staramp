@@ -33,11 +33,6 @@ starcore = { git = "https://github.com/bstar/starcore", rev = "fbf3878df7074a17d
     "net",
 ] }
 
-# Apple Music: the catalog and library through the Apple Music API, and
-# Music.app on a Mac as the player, reached over SSH. Its panels are drawn
-# with the same CORE pin, so they mount here without a second ratatui.
-startunes = { git = "https://github.com/bstar/startunes", rev = "7378e8485fae80b3bc7727a8edcd4071dc87390d", version = "0.1" }
-
 # CLI
 clap = { version = "4", features = ["derive"] }
 winit = { version = "0.30.13", optional = true }

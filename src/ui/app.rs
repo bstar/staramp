@@ -6,7 +6,6 @@
 //! than as one more bordered box full of sections.
 
 mod activity_play;
-mod cloud;
 mod eq_profiles;
 #[cfg(feature = "terminal-graphics")]
 mod graphical;
@@ -396,7 +395,6 @@ struct Remembered {
     show_equalizer: bool,
     show_playlist: bool,
     show_scrobbler: bool,
-    source: String,
     lastfm: bool,
     listenbrainz: bool,
     discord_presence: bool,
@@ -434,9 +432,6 @@ impl Remembered {
             show_equalizer: cfg.ui.show_equalizer,
             show_playlist: cfg.ui.show_playlist,
             show_scrobbler: cfg.ui.show_scrobbler,
-            source: crate::cloud::Source::parse(&cfg.ui.source)
-                .name()
-                .to_string(),
             lastfm: cfg.scrobble.lastfm,
             listenbrainz: cfg.scrobble.listenbrainz,
             discord_presence: cfg.discord.enabled,
@@ -2094,8 +2089,6 @@ pub struct App {
     quit: bool,
     status: Option<(String, Instant)>,
     audio_output: Option<String>,
-    /// Apple Music, when it is the source the window shows.
-    cloud: crate::cloud::Cloud,
 }
 
 impl App {
@@ -3247,7 +3240,6 @@ impl App {
             quit: false,
             status: None,
             audio_output: None,
-            cloud: crate::cloud::Cloud::new(crate::cloud::Source::parse(&cfg.ui.source)),
         };
         // The curve is only a setting until it reaches the audio thread.
         let mut app = app;
@@ -3313,9 +3305,6 @@ impl App {
     }
 
     fn play_pause(&mut self) {
-        if self.cloud_drives_transport() {
-            return self.cloud_play_pause();
-        }
         if self.player.state.is_loading() {
             return;
         }
@@ -3972,11 +3961,6 @@ impl App {
         if self.import.is_some() {
             return;
         }
-        // The queue is one live AirPlay entry; the listener's own is parked
-        // and is what the session should keep.
-        if self.cloud.live.is_some() {
-            return self.flush_settings();
-        }
         if self.over.resume.is_some() {
             return;
         }
@@ -4099,7 +4083,6 @@ impl App {
             // indexing and removal of its staging source on graceful exit.
             let _ = job.thread.join();
         }
-        self.cloud_shutdown();
         if !self.is_mirror() {
             self.save_session(true);
         }
@@ -4114,7 +4097,6 @@ impl App {
     }
 
     fn tick_player(&mut self) {
-        self.cloud_tick();
         if let Some(theme) = self
             .look
             .system_theme_watch
@@ -4247,13 +4229,7 @@ impl App {
             .state
             .track_revision
             .load(std::sync::atomic::Ordering::Relaxed);
-        // The AirPlay route is Music.app's playback, not a track of this
-        // collection: it is not listening history, and not presence.
-        let (activity_state, activity_item) = if self.cloud.live.is_some() {
-            (PlayState::Stopped, None)
-        } else {
-            (activity_state, self.player.current_item())
-        };
+        let activity_item = self.player.current_item();
         let activity_position = self.player.state.position_secs();
         let activity_duration = self.player.state.duration_secs();
         self.activity.observe(
@@ -4339,11 +4315,6 @@ impl App {
         // that; and the global table has whatever neither
         // wanted, which is what keeps every existing binding
         // working from everywhere.
-        // Apple Music's browser and player keys, ahead of the global table
-        // the way the library overlay's are.
-        if self.cloud_key(k) {
-            return;
-        }
         let action = match g_prefix(&mut self.edit.g_prefix, k) {
             PrefixKey::Waiting => return,
             PrefixKey::Action(action) => Some(action),
@@ -4441,7 +4412,6 @@ impl App {
             show_equalizer: self.panels.eq,
             show_playlist: self.panels.playlist,
             show_scrobbler: self.panels.history,
-            source: self.cloud.source.name().to_string(),
             lastfm: self
                 .activity
                 .snapshot()
@@ -4540,9 +4510,6 @@ impl App {
         }
         if now.show_scrobbler != was.show_scrobbler {
             set("ui", "show_scrobbler", Value::Bool(now.show_scrobbler));
-        }
-        if now.source != was.source {
-            set("ui", "source", Value::Str(now.source.clone()));
         }
         if now.lastfm != was.lastfm {
             set("scrobble", "lastfm", Value::Bool(now.lastfm));
@@ -6000,14 +5967,8 @@ impl App {
             }
         }
 
-        if self.cloud_action(action) {
-            return;
-        }
-
         match action {
             Quit => self.quit = true,
-            NextSource => self.next_source(),
-            CloudRoute => self.cloud_route(),
             OpenLibrary => self.open_library(),
             LibraryLeft | LibraryRight | LibrarySearch | LibraryAdd | LibraryAddAlbum => {}
             TagRow => self.tag_row(),
@@ -6025,11 +5986,6 @@ impl App {
                 self.edit.g_prefix = false;
                 self.edit.drag = None;
                 self.bars.release();
-            }
-            // With Apple Music the source, the transport is Music.app's: the
-            // local queue must not start under it (or under the AirPlay item).
-            PlayPause | Stop | Next | Prev if self.cloud_drives_transport() => {
-                self.cloud_transport(&action)
             }
             PlayPause => {
                 if self.player.state.is_loading() {
@@ -6310,9 +6266,6 @@ impl App {
     }
 
     fn seek_by(&mut self, delta: f64) {
-        if self.cloud_drives_transport() {
-            return self.cloud_seek_by(delta);
-        }
         if !self.is_mirror() {
             self.activity.seek_end();
         }
@@ -6771,18 +6724,6 @@ impl App {
         }
         if self.over.library.is_some() {
             return self.library_mouse(m, r.area);
-        }
-        if m.kind == MouseEventKind::Down(MouseButton::Left) {
-            if let Some((source, _)) =
-                player::source_switch(r.player, self.is_mirror(), self.cloud.switchable())
-                    .into_iter()
-                    .find(|(_, rect)| hit(*rect, m.column, m.row))
-            {
-                return self.set_source(source);
-            }
-        }
-        if self.cloud.active() && self.cloud_mouse(m, &r) {
-            return;
         }
 
         match m.kind {
@@ -7422,21 +7363,13 @@ impl App {
     }
 
     fn player_geometry(&self, r: &Regions) -> Option<player::Geometry> {
-        let (position, duration, repeat) = self.clock();
-        player::geometry(r.player, position, duration, repeat, self.look.glyphs)
-    }
-
-    /// Position, duration and repeat mode as the player panel shows them:
-    /// the local player's, or Music.app's in Apple Music.
-    fn clock(&self) -> (f64, f64, crate::playlist::queue::RepeatMode) {
-        if let Some(c) = self.cloud_shown() {
-            return (c.position, c.duration, c.repeat);
-        }
         let repeat = self.player.queue.lock().unwrap().repeat();
-        (
+        player::geometry(
+            r.player,
             self.player.state.position_secs(),
             self.player.state.duration_secs(),
             repeat,
+            self.look.glyphs,
         )
     }
 
@@ -7446,9 +7379,6 @@ impl App {
     /// point of clicking the title is to reveal the track, not merely to open
     /// a panel in which it may still be absent.
     fn focus_playing_track(&mut self) {
-        if self.cloud.active() {
-            return self.cloud_open_now(false);
-        }
         let current = {
             let q = self.player.queue.lock().unwrap();
             q.current_index().map(|_| {
@@ -7764,14 +7694,11 @@ impl App {
             return;
         };
         let Some(bar) = g.seek else { return };
-        let (_, dur, _) = self.clock();
+        let dur = self.player.state.duration_secs();
         if dur <= 0.0 || bar.width == 0 {
             return;
         }
         let pos = bar_fraction(bar, x) * dur;
-        if self.cloud_drives_transport() {
-            return self.cloud_seek_to(pos);
-        }
         if !self.is_mirror() {
             self.activity.seek_end();
         }
@@ -7800,17 +7727,11 @@ impl App {
         // 37% by the keyboard is moved to 40% or 35% by the wheel rather than
         // to 42% -- the coarser control should not inherit the finer one's
         // offset and stay off-grid for ever.
-        let now = self
-            .cloud_shown()
-            .map_or(self.player.volume(), |c| c.volume);
-        let v = step_toward(now, delta);
+        let v = step_toward(self.player.volume(), delta);
         self.set_volume(v);
     }
 
     fn set_volume(&mut self, v: f32) {
-        if self.cloud_drives_volume() {
-            return self.cloud_set_volume(v);
-        }
         // Not `command`: volume has no command of its own, and the `Resume`
         // that stood in for one meant every nudge of the volume started a
         // paused player again.
@@ -7822,16 +7743,10 @@ impl App {
     /// Handle the persistent controls in the footer. The hit boxes mirror the
     /// renderer below so a click always acts on the label under the pointer.
     fn status_click(&mut self, area: Rect, x: u16) {
-        let (shuffled, repeat) = self.modes();
-        if self.cloud.active() {
-            let (source, route) = self.cloud_chips(area);
-            if hit(source, x, area.y) {
-                return self.handle(Action::NextSource);
-            }
-            if hit(route, x, area.y) {
-                return self.handle(Action::CloudRoute);
-            }
-        }
+        let (shuffled, repeat) = {
+            let q = self.player.queue.lock().unwrap();
+            (q.shuffled(), q.repeat())
+        };
         let segments = status_indicators(self.vis.mode, shuffled, repeat, self.player.crossfade());
         let ind_w = indicator_width(&segments);
         let help = Rect::new(area.x + 1, area.y, 6.min(area.width.saturating_sub(1)), 1);
@@ -7991,7 +7906,14 @@ impl App {
         // know how wide the panel is. Taking it here means a resize costs one
         // frame of a stale count rather than a second layout pass.
         if self.vis.mode.uses_fluid() {
-            if let Some(g) = self.player_geometry(&r) {
+            let repeat = self.player.queue.lock().unwrap().repeat();
+            if let Some(g) = player::geometry(
+                r.player,
+                self.player.state.position_secs(),
+                self.player.state.duration_secs(),
+                repeat,
+                self.look.glyphs,
+            ) {
                 self.vis.fluid_bars =
                     crate::ui::panels::visualizer::fluid_bar_count(g.visualizer.width);
             }
@@ -8000,11 +7922,7 @@ impl App {
         self.draw_player(r.player, buf);
 
         if let Some(rect) = r.album {
-            if self.cloud.active() {
-                self.draw_cloud_album(rect, buf);
-            } else {
-                self.draw_album(rect, buf);
-            }
+            self.draw_album(rect, buf);
         }
 
         if let Some(rect) = r.equalizer {
@@ -8036,11 +7954,7 @@ impl App {
         }
 
         if let Some(rect) = r.playlist {
-            if self.cloud.active() {
-                self.draw_cloud_browse(rect, buf);
-            } else {
-                self.draw_playlist(rect, buf);
-            }
+            self.draw_playlist(rect, buf);
         }
 
         self.draw_status(r.status, buf);
@@ -8607,7 +8521,6 @@ impl App {
         let st = &self.player.state;
         let item = self.player.current_item();
         let (title, subtitle) = match &item {
-            _ if self.cloud.heard() => (self.cloud.title(), String::new()),
             Some(i) => (
                 track_line(i.artist.as_deref(), i.title.as_deref(), i.album.as_deref())
                     .unwrap_or_else(|| i.uri.to_string()),
@@ -8616,27 +8529,11 @@ impl App {
             None => ("nothing playing".into(), String::new()),
         };
 
-        let tech = if self.cloud.heard() {
-            let live = if self.cloud.live.is_some() {
-                self.playback_tech()
-            } else {
-                String::new()
-            };
-            self.cloud.tech(&live)
-        } else {
-            self.playback_tech()
-        };
+        let tech = self.playback_tech();
 
-        let (position, duration, repeat) = self.clock();
-        let (state, loading, buffered, volume, bit_perfect) = match self.cloud_shown() {
-            Some(c) => (c.state, false, position, c.volume, false),
-            None => (
-                st.state(),
-                st.is_loading(),
-                st.buffered_secs(),
-                self.player.volume(),
-                st.bit_perfect.load(Relaxed),
-            ),
+        let repeat = {
+            let q = self.player.queue.lock().unwrap();
+            q.repeat()
         };
 
         let title = match self.fx.running.as_ref() {
@@ -8651,14 +8548,14 @@ impl App {
             title,
             subtitle,
             tech,
-            state,
-            loading,
-            position,
-            buffered,
-            duration,
-            volume,
+            state: st.state(),
+            loading: st.is_loading(),
+            position: st.position_secs(),
+            buffered: st.buffered_secs(),
+            duration: st.duration_secs(),
+            volume: self.player.volume(),
             repeat,
-            bit_perfect,
+            bit_perfect: st.bit_perfect.load(Relaxed),
             focused: self.panels.focus == Focus::Player,
             mirroring: self.session.link.is_some(),
             marquee_offset: self.look.marquee,
@@ -8685,8 +8582,6 @@ impl App {
                 &empty
             },
             underruns: dropouts,
-            source: self.cloud.source,
-            sources: self.cloud.switchable(),
         }
         .render(area, buf);
 
@@ -8694,6 +8589,8 @@ impl App {
         // as text. Where the protocol has nothing to say -- no picker, no cell
         // size -- those text plates are what stays, which is the fallback by
         // construction rather than by a second code path.
+        let state = st.state();
+        let (position, duration) = (st.position_secs(), st.duration_secs());
         let t = &self.look.theme;
         let (bg, plate, plate_lit, ink, ink_lit) = (
             t.bg,
@@ -10648,16 +10545,17 @@ impl App {
         // message must not be the only way to learn what mode you are in --
         // that is state, not news, and the visualizer had exactly that problem:
         // its name flashed for three seconds after `w` and then vanished.
-        let (shuffled, repeat) = self.modes();
+        let (shuffled, repeat) = {
+            let q = self.player.queue.lock().unwrap();
+            (q.shuffled(), q.repeat())
+        };
         let segments = status_indicators(self.vis.mode, shuffled, repeat, self.player.crossfade());
         let selecting_theme = self
             .look
             .theme_selection_until
             .is_some_and(|until| Instant::now() < until);
         draw_status_bar(area, buf, &self.look.theme, &segments, selecting_theme);
-        if !selecting_theme && self.cloud.active() {
-            self.draw_cloud_chips(area, buf, indicator_width(&segments));
-        } else if !selecting_theme {
+        if !selecting_theme {
             let progress = self.import_banner().map(|(text, _)| text);
             if let Some(output) = progress.as_ref().or(self.audio_output.as_ref()) {
                 let width = area.width.saturating_sub(indicator_width(&segments) + 12);

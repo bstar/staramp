@@ -2,7 +2,7 @@
 """Rasterize option 01's original clock and transport artwork at 1x/2x.
 
 Clock atlases retain ten subpixel phases because the reference advances digits
-by 34.1 design pixels. Nothing rescales these assets at runtime.
+by 27.2 design pixels. Nothing rescales these assets at runtime.
 """
 from pathlib import Path
 import subprocess
@@ -29,13 +29,13 @@ for active, name in ((True, "clock-on"), (False, "clock-off")):
         for index, character in enumerate("0123456789:"):
             drawing = Classic()
             drawing.nodes = []
-            drawing.digit(index * 35 + phase / 10, phase * 54, character, 1.1)
+            drawing.digit(index * 28 + phase / 10, phase * 43, character, 43 / 49)
             for source in drawing.nodes:
                 node = ET.fromstring(source)
                 if (node.get("fill") == drawing.p["accent"]) == active:
                     node.set("fill", "#ffffff")
                     nodes.append(ET.tostring(node, encoding="unicode"))
-    export(name, 365, 540, nodes)
+    export(name, 292, 430, nodes)
 
 nodes = []
 for index, label in enumerate(("|◀", "▶", "Ⅱ", "■", "▶|")):

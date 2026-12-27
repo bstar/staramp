@@ -402,7 +402,7 @@ impl PlayerSkin {
                 // columns and subpixel variants, even as the time changes.
                 let scale = u32::from(*density);
                 for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-                    if !(x / scale % 35 + y / scale).is_multiple_of(2) {
+                    if !(x / scale % 28 + y / scale % 43).is_multiple_of(2) {
                         pixel[3] = (u16::from(pixel[3]) * 148 / 255) as u8;
                     }
                 }
@@ -886,16 +886,16 @@ impl native::PlayerArtwork for PlayerSkin {
         let mut offset = 0u16;
         for character in value.chars() {
             let (index, width, advance) = match character {
-                '0'..='9' => (character as u16 - '0' as u16, 35, 341),
-                ':' => (10, 15, 143),
+                '0'..='9' => (character as u16 - '0' as u16, 28, 272),
+                ':' => (10, 12, 114),
                 _ => continue,
             };
             let x = origin[0] + offset / 10;
             if u32::from(x) + u32::from(width) > u32::from(s.width) {
                 break;
             }
-            let rect = PixelRect::new(x, origin[1], width, 54);
-            let source = PixelRect::new(index * 35, (offset % 10) * 54, width, 54);
+            let rect = PixelRect::new(x, origin[1], width, 43);
+            let source = PixelRect::new(index * 28, (offset % 10) * 43, width, 43);
             self.glyph(s, rect, "clock-off", source, &inactive);
             self.glyph(
                 s,
@@ -1599,18 +1599,18 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(clock.len(), 4);
             for ((rect, source), (x, sx, sy, width)) in clock.iter().zip([
-                (28, 35, 0, 35),
-                (62, 350, 54, 15),
-                (76, 0, 216, 35),
-                (110, 315, 270, 35),
+                (40, 28, 0, 28),
+                (67, 280, 86, 12),
+                (78, 0, 258, 28),
+                (105, 252, 344, 28),
             ]) {
                 assert_eq!(
                     *rect,
-                    PixelRect::new(x * density, 58 * density, width * density, 54 * density)
+                    PixelRect::new(x * density, 63 * density, width * density, 43 * density)
                 );
                 assert_eq!(
                     *source,
-                    PixelRect::new(sx * density, sy * density, width * density, 54 * density)
+                    PixelRect::new(sx * density, sy * density, width * density, 43 * density)
                 );
             }
             let icon_id = &skin.glyphs[&(density, "transport-glyphs")].id;

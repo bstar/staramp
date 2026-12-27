@@ -493,7 +493,7 @@ pub(super) fn player_surface(
     if let Some(art) = artwork {
         art.clock(
             &mut s,
-            [28, 58],
+            [40, 63],
             &clock(state.position),
             &clock_ink,
             state.led_ramp.is_some(),

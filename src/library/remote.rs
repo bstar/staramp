@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::db::AlbumDetail;
+mod apple;
 
 const USER_AGENT: &str = concat!(
     "staramp/",
@@ -92,28 +93,16 @@ const RECORDING_SCORE: u64 = 90;
 /// unlikely; the chooser is there for the rest.
 const AUTO_TRIES: usize = 4;
 
-/// Extra attempts when the server says it is merely busy.
-///
-/// MusicBrainz flaps rather than failing: during a bad spell the identical
-/// query alternates between "currently busy" and a perfectly good answer,
-/// roughly half and half -- measured at exactly six of twelve on an identical
-/// query. Four extra attempts at widening intervals turn a coin toss into
-/// something that lands about ninety-seven times in a hundred.
-const BUSY_RETRIES: u32 = 4;
-
-/// How long to wait after the first busy answer, doubling each time.
-///
-/// On top of the ordinary request spacing, and capped so the last attempts do
-/// not drift minutes apart. Worst case adds eleven seconds to a lookup, on a
-/// worker thread where no frame is waiting on it.
+/// Give a busy primary service one retry before switching providers.
+const BUSY_RETRIES: u32 = 1;
 const BUSY_PAUSE: Duration = Duration::from_secs(1);
-const BUSY_PAUSE_MAX: Duration = Duration::from_secs(4);
 
 /// How long to stand off after being rate limited, doubling each time.
 const BACKOFF_START: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(30 * 60);
 
 pub struct Fetcher {
+    apple: apple::Apple,
     agent: ureq::Agent,
     /// `cache/art`, holding one file per album identity.
     dir: PathBuf,
@@ -133,6 +122,7 @@ impl Fetcher {
             return None;
         }
         Some(Self {
+            apple: apple::Apple::default(),
             agent: agent(),
             dir,
             last_request: None,
@@ -206,7 +196,34 @@ impl Fetcher {
         if hit.is_file() {
             return Ok(Some(hit));
         }
-        if self.recently_missed(&key) {
+        let primary = self.archive_cover(artist, album, &key, &hit);
+        if matches!(primary, Ok(Some(_))) {
+            return primary;
+        }
+        let apple_key = format!("apple-{key}");
+        if self.recently_missed(&apple_key) {
+            return primary;
+        }
+        match self.apple.lookup(&self.agent, artist, album, &hit) {
+            Ok(Some(path)) => Ok(Some(path)),
+            Ok(None) => {
+                self.remember_miss(&apple_key, &[]);
+                primary
+            }
+            // A temporary Apple failure must not block the recording search
+            // when MusicBrainz answered the album query. No Apple miss is saved.
+            Err(()) => primary,
+        }
+    }
+
+    fn archive_cover(
+        &mut self,
+        artist: &str,
+        album: &str,
+        key: &str,
+        hit: &Path,
+    ) -> Result<Option<PathBuf>, ()> {
+        if self.recently_missed(key) {
             return Ok(None);
         }
         if self.quiet_until.is_some_and(|t| Instant::now() < t) {
@@ -229,10 +246,10 @@ impl Fetcher {
             .take(AUTO_TRIES)
         {
             match self.art_for(release) {
-                Ok(Some(bytes)) => match std::fs::write(&hit, &bytes) {
+                Ok(Some(bytes)) => match std::fs::write(hit, &bytes) {
                     Ok(()) => {
                         tracing::info!("fetched a cover for {artist} - {album}");
-                        return Ok(Some(hit));
+                        return Ok(Some(hit.to_path_buf()));
                     }
                     Err(e) => {
                         tracing::debug!("caching {}: {e}", hit.display());
@@ -251,7 +268,7 @@ impl Fetcher {
         // Nothing could be taken on its own. Remember what was on offer, so
         // the chooser can show it later without asking the service again, and
         // so a coverless album does not repeat this on every track change.
-        self.remember_miss(&key, &candidates);
+        self.remember_miss(key, &candidates);
         Ok(None)
     }
 
@@ -393,7 +410,8 @@ impl Fetcher {
                 None,
             )
         );
-        for key in [album, song] {
+        self.apple = apple::Apple::default();
+        for key in [format!("apple-{album}"), album, song] {
             let _ = std::fs::remove_file(self.miss_path(&key));
         }
         self.quiet_until = None;
@@ -513,7 +531,7 @@ impl Fetcher {
                         // seconds. Poisoning the whole fetcher for half a
                         // minute over it would strand every album behind one
                         // bad moment.
-                        let pause = (BUSY_PAUSE * (1 << attempt)).min(BUSY_PAUSE_MAX);
+                        let pause = BUSY_PAUSE;
                         tracing::debug!("musicbrainz is busy; retrying in {pause:?}");
                         std::thread::sleep(pause);
                         continue;
@@ -539,7 +557,9 @@ impl Fetcher {
         }
         self.last_request = Some(Instant::now());
 
-        let response = self.agent.get(url).call()?;
+        let response = self.agent.get(url).call().inspect_err(|_| {
+            self.quiet_until = Some(Instant::now() + self.backoff);
+        })?;
         let status = response.status().as_u16();
         let mut body = Vec::new();
         response

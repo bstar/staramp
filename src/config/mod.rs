@@ -282,19 +282,26 @@ impl Eq {
 }
 
 /// Album art.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Art {
     /// Look covers up on the Cover Art Archive when the files have none.
     ///
-    /// Off unless asked for. Finding a cover this way means sending an artist
-    /// and an album name to a third party, and that is a decision to be made
-    /// rather than a favour to be done.
+    /// Enabled by default. MusicBrainz receives artist and album or song names.
     pub fetch: bool,
     /// Optional external image viewer command. The full-resolution image path
     /// is appended as the final argument; an empty list uses the desktop's
     /// default opener.
     pub viewer: Vec<String>,
+}
+
+impl Default for Art {
+    fn default() -> Self {
+        Self {
+            fetch: true,
+            viewer: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -557,9 +564,9 @@ graphics = "auto"
 buttons = "auto"
 
 [art]
-# Look covers up on the Cover Art Archive when the disk has none. Off by
-# default: a lookup sends an artist and album name to a third party.
-fetch = false
+# Automatically find missing covers. MusicBrainz receives artist and album
+# or song names. Set fetch to false to keep artwork lookups local.
+fetch = true
 # Optional external viewer. Arguments are passed directly, never through a
 # shell, and the full-resolution image path is appended last.
 # viewer = ["imv", "--fullscreen"]
@@ -691,6 +698,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_covers_are_fetched_by_default_unless_disabled() {
+        for source in ["", "[art]", TEMPLATE] {
+            assert!(toml::from_str::<Config>(source).unwrap().art.fetch);
+        }
+        let disabled: Config = toml::from_str("[art]\nfetch = false").unwrap();
+        assert!(!disabled.art.fetch);
+    }
 
     #[test]
     fn defaults_do_not_point_at_any_particular_machine() {

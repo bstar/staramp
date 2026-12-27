@@ -99,11 +99,9 @@ account.
 way of a MusicBrainz release search.
 
 > [!IMPORTANT]
-> It is **off by default**, because it means sending an artist and an album
-> name to a third party, and that is your decision rather than a favour to be
-> done.
-
-How it behaves once on:
+> Automatic lookup is **on by default**. MusicBrainz receives the artist
+> and album or song name. To disable it, turn off **Fetch cover art** in
+> Album settings or set `fetch = false` under `[art]`.
 
 - Results are cached under `cache/art/`, keyed on the album rather than the
   path, so a rescan or a remount keeps them.

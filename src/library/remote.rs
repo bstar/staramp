@@ -6,9 +6,7 @@
 //! and the Cover Art Archive is the one that is free, unauthenticated and
 //! attached to MusicBrainz's release identifiers.
 //!
-//! It is **off by default**. Looking a cover up means sending an artist and an
-//! album name to a third party, and that is the user's decision to make, not
-//! a default to be helpful about.
+//! Enabled by default. Set `[art] fetch = false` to disable automatic lookups.
 //!
 //! Five things here were established against the live services rather than
 //! from the documentation, and each of them was a bug first:

@@ -61,6 +61,7 @@ impl App {
             };
             rack.reference_colors = false;
         }
+        rack.close_motion.reduced = reduced_motion;
         rack.desktop = true;
         rack.skins = true;
         rack.attached();
@@ -225,6 +226,7 @@ fn rack_pixel(at: u32, extent: u32, scene: u32) -> u32 {
 struct Hover {
     rect: R,
     icon: CursorIcon,
+    close: bool,
 }
 
 fn hover_at(surface: &Surface, x: u16, y: u16) -> Option<Hover> {
@@ -262,13 +264,20 @@ fn hover_at(surface: &Surface, x: u16, y: u16) -> Option<Hover> {
         }
         rect.width = end.saturating_sub(rect.x);
     }
-    Some(Hover { rect, icon })
+    Some(Hover {
+        rect,
+        icon,
+        close: viewfinder::is_close(&hit.action),
+    })
 }
 
 impl Hover {
     // Tint only the hit rectangle on the freshly rendered frame. The cached
     // skin stays untouched and partial meter updates retain the same feedback.
     fn paint(self, image: &mut RgbaImage, inset: u16, accent: [u8; 3]) {
+        if self.close {
+            return;
+        }
         let r = self.rect;
         let x = u32::from(r.x + inset);
         let y = u32::from(r.y + inset);
@@ -464,7 +473,10 @@ impl Host<'_> {
             d.present(&frame, 0)?;
             self.last = Some(snap);
             self.clock = Clock::default();
-            self.dirty = false;
+            self.dirty = self.rack.close_motion.moving();
+            if self.dirty {
+                self.next = Instant::now() + Duration::from_millis(16);
+            }
         } else {
             let s = self
                 .rack

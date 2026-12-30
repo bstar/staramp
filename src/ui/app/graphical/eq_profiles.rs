@@ -59,12 +59,11 @@ impl Rack<'_> {
             12,
             true,
         );
-        native::close_button(
+        self.close_button(
             s,
             R::new(x + width - 44, y + 10, 30, 28),
             c,
             "eq-form:cancel",
-            false,
         );
         classic::label(
             s,
@@ -191,12 +190,11 @@ impl Rack<'_> {
             12,
             true,
         );
-        native::close_button(
+        self.close_button(
             s,
             R::new(x + width - 44, y + 10, 30, 28),
             c,
             "eq-library:close",
-            false,
         );
         classic::label(
             s,

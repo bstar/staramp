@@ -4,6 +4,7 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 mod eq_profiles;
 mod popup;
+mod viewfinder;
 #[cfg(feature = "native-window")]
 mod window;
 use crate::audio::dsp::apo::{Filter, Width};
@@ -275,6 +276,7 @@ pub struct Rack<'a> {
     folded: std::collections::HashSet<String>,
     skin: crate::embed::skin::PlayerSkin,
     skins: bool,
+    close_motion: viewfinder::Motion,
     local_hover: bool,
     reference_colors: bool,
     density: u16,
@@ -386,6 +388,7 @@ impl App {
             modules: Vec::new(),
             skin: crate::embed::skin::PlayerSkin::new()?,
             skins: false,
+            close_motion: viewfinder::Motion::new(!cfg.fx.enabled || cfg.fx.reduced_motion),
             local_hover: false,
             reference_colors: cfg.ui.graphical_palette == "classic",
             density: 1,
@@ -563,13 +566,7 @@ impl Rack<'_> {
         let shade = title.mix(Rgb::new(0, 0, 0), 0.13).to_hex();
         s.fill(R::new(w - 44, 11, 1, 16), &light, 0);
         s.fill(R::new(w - 43, 11, 1, 16), &shade, 0);
-        native::close_button(
-            s,
-            R::new(w - 41, 3, 32, 32),
-            c,
-            close,
-            self.skin.hovered.as_deref() == Some(close),
-        );
+        self.close_button(s, R::new(w - 41, 3, 32, 32), c, close);
     }
     fn window(&self, w: u16, h: u16, c: &Colors, title: &str) -> Surface {
         let mut s = Surface::new(w, h, native::hex(self.palette().bg));
@@ -728,39 +725,37 @@ impl Rack<'_> {
             self.focus_outline(&mut player);
         }
         append(surface, player, 0, 0, 0..player_h, density, "player");
-        if !folded {
-            if self.desktop {
-                let left = 164;
-                let right = w.saturating_sub(if state.bit_perfect { 228 } else { 128 });
-                let output = if crate::audio::relay::enabled() {
-                    "Output · client"
-                } else if self.app.is_mirror() {
-                    "Output · owner"
-                } else {
-                    "Output · local"
-                };
-                let status = self
-                    .app
-                    .audio_output
-                    .as_deref()
-                    .or_else(|| {
-                        self.app
-                            .status
-                            .as_ref()
-                            .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
-                            .map(|(s, _)| s.as_str())
-                    })
-                    .unwrap_or(output);
-                if right > left + 40 {
-                    classic::label(
-                        surface,
-                        R::new(left, 5, right - left, 30),
-                        status,
-                        &c.dim,
-                        11,
-                        false,
-                    );
-                }
+        if !folded && self.desktop {
+            let left = 164;
+            let right = w.saturating_sub(if state.bit_perfect { 228 } else { 128 });
+            let output = if crate::audio::relay::enabled() {
+                "Output · client"
+            } else if self.app.is_mirror() {
+                "Output · owner"
+            } else {
+                "Output · local"
+            };
+            let status = self
+                .app
+                .audio_output
+                .as_deref()
+                .or_else(|| {
+                    self.app
+                        .status
+                        .as_ref()
+                        .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
+                        .map(|(s, _)| s.as_str())
+                })
+                .unwrap_or(output);
+            if right > left + 40 {
+                classic::label(
+                    surface,
+                    R::new(left, 5, right - left, 30),
+                    status,
+                    &c.dim,
+                    11,
+                    false,
+                );
             }
         }
         surface.hits.push(HitRegion {
@@ -2622,6 +2617,9 @@ impl Controller for Rack<'_> {
     fn attached(&mut self) {
         self.app.frontend_attached = true;
     }
+    fn frame_interval(&self) -> Duration {
+        Duration::from_millis(if self.close_motion.moving() { 16 } else { 33 })
+    }
     fn tick(&mut self) {
         self.app.tick_player();
         if self
@@ -2689,6 +2687,8 @@ impl Controller for Rack<'_> {
             self.playlist_bars.release();
             self.skin.hovered = None;
         }
+        self.close_motion
+            .update(Instant::now(), self.skin.hovered.as_deref());
         self.viewport = v;
         self.inset = 0;
         self.revision += 1;
@@ -3586,6 +3586,10 @@ impl Controller for Rack<'_> {
                         })
                         .map(|hit| hit.action.clone())
                     {
+                        if name.starts_with("fold-button:") {
+                            self.skin.pressed = Some(name.clone());
+                            self.skin.hovered = Some(name.clone());
+                        }
                         self.action(&name, px as u16, py as u16);
                         return;
                     }
@@ -3912,6 +3916,7 @@ impl App {
             modules: Vec::new(),
             skin: crate::embed::skin::PlayerSkin::new()?,
             skins: true,
+            close_motion: Default::default(),
             local_hover: true,
             reference_colors: true,
             density: 1,
@@ -7221,6 +7226,34 @@ impl App {
                     .unwrap()
                     .rect;
                 assert!(settings.x + settings.width <= close.x);
+                hover(&mut rack, "close:app");
+                rack.scene(viewport);
+                assert!(rack.close_motion.moving());
+                // Sample the settled frame deterministically, including the
+                // no-motion presentation, without sleeping in the renderer.
+                rack.close_motion.reduced = true;
+                let scene = rack.scene(viewport);
+                let hot = rack.surface.as_ref().unwrap();
+                hot.validate()?;
+                assert_eq!(
+                    hot.hit(close.x + 1, close.y + 1).unwrap().action,
+                    "close:app"
+                );
+                assert!(!rack.close_motion.moving());
+                if skins {
+                    assert!(hot.nodes.iter().any(|node| matches!(node,
+                        Primitive::Sprite { rect, tint: Some(tint), .. } if *rect == close && tint == "#ff8996"
+                    )));
+                    starcore::terminal_graphics::renderer::render_reference(&scene)?
+                        .save(output.join(format!("viewfinder-{density}x.png")))?;
+                } else {
+                    assert_eq!(hot.nodes.iter().filter(|node| matches!(node,
+                        Primitive::Path { rect, points, .. } if *rect == close && points.len() == 3
+                    )).count(), 4);
+                }
+                rack.input(Input::CancelPointer);
+                rack.scene(viewport);
+                rack.close_motion.reduced = false;
                 assert!(!rack.closed());
                 let pixel = [
                     u32::from(close.x + close.width / 2),

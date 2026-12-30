@@ -131,42 +131,125 @@ pub(crate) fn close_button(
     rect: R,
     colors: &starcore::native_surface::classic::Colors,
     action: &str,
-    hovered: bool,
+    phase: f32,
+    pressed: bool,
+    density: Option<u16>,
 ) {
-    if rect.width < 16 || rect.height < 16 {
-        return starcore::native_surface::style::close_button(
-            surface, rect, colors, action, hovered,
-        );
-    }
-    let ink = if hovered {
-        use starcore::theme::color::Rgb;
-        surface.fill(rect, &colors.accent, 0);
-        Rgb::parse_hex(&colors.accent)
-            .unwrap_or(Rgb::new(255, 255, 255))
-            .best_contrast_against(&[Rgb::new(22, 24, 26), Rgb::new(255, 255, 255)])
-            .to_hex()
-    } else {
-        "#ff8996".into()
-    };
-    // STAR/WM Playtronics Lift. CORE strokes use integral logical widths.
-    let glyph = R::new(
-        rect.x + (rect.width - 16) / 2,
-        rect.y + (rect.height - 16) / 2,
-        16,
-        16,
-    );
-    for points in [[[4, 4], [12, 12]], [[4, 12], [12, 4]]] {
-        surface.nodes.push(Primitive::Path {
-            rect: glyph,
-            points: points.into(),
-            color: ink.clone(),
-            width: 2,
+    const INK: &str = "#ff8996";
+    let frame = (phase * 24.).round() as u16;
+    if let Some(d) = density.filter(|_| frame > 0 || pressed) {
+        let (asset, png) = close_atlas(d);
+        surface
+            .assets
+            .entry(asset.clone())
+            .or_insert_with(|| Some(png.clone()));
+        let size = rect.width.min(rect.height).min(32);
+        let offset = (32 - size) / 2;
+        surface.nodes.push(Primitive::Sprite {
+            rect: R::new(
+                rect.x + (rect.width - size) / 2,
+                rect.y + (rect.height - size) / 2,
+                size,
+                size,
+            ),
+            asset: asset.clone(),
+            source: R::new(
+                (32 * frame + offset) * d,
+                (32 * u16::from(pressed) + offset) * d,
+                size * d,
+                size * d,
+            ),
+            insets: None,
+            tint: Some(INK.into()),
         });
+    } else {
+        let glyph = R::new(
+            rect.x + (rect.width - 16) / 2,
+            rect.y + (rect.height - 16) / 2,
+            16,
+            16,
+        );
+        for points in [[[4, 4], [12, 12]], [[4, 12], [12, 4]]] {
+            surface.nodes.push(Primitive::Path {
+                rect: glyph,
+                points: points.into(),
+                color: INK.into(),
+                width: 2,
+            });
+        }
+        // Path-only clients have no alpha masks. Blend the brackets into the title.
+        if phase > 0. {
+            use starcore::theme::color::Rgb;
+            let u = phase * phase * (3. - 2. * phase);
+            let color = Rgb::parse_hex(&colors.title)
+                .unwrap_or(Rgb::new(22, 24, 26))
+                .mix(Rgb::new(255, 137, 150), f64::from(u))
+                .to_hex();
+            let radius = (16. - 5. * u - 1.5 * (std::f32::consts::PI * phase).sin()).round() as u16;
+            let r = radius.min(rect.width.min(rect.height) / 2 - 1);
+            for x in [rect.width / 2 - r, rect.width / 2 + r] {
+                for y in [rect.height / 2 - r, rect.height / 2 + r] {
+                    let dx = if x < rect.width / 2 { x + 4 } else { x - 4 };
+                    let dy = if y < rect.height / 2 { y + 4 } else { y - 4 };
+                    surface.nodes.push(Primitive::Path {
+                        rect,
+                        points: vec![[dx, y], [x, y], [x, dy]],
+                        color: color.clone(),
+                        width: 1,
+                    });
+                }
+            }
+        }
     }
     surface.hits.push(HitRegion {
         rect,
         action: action.into(),
     });
+}
+
+// Cache a single alpha atlas per density. Each column is one step of the
+// reversible STAR/WM Viewfinder motion, with pressed frames on the second row.
+#[cfg(feature = "terminal-graphics")]
+fn close_atlas(density: u16) -> &'static (String, String) {
+    use starcore::image::{Rgba, RgbaImage};
+    use std::sync::OnceLock;
+    static NORMAL: OnceLock<(String, String)> = OnceLock::new();
+    static DOUBLE: OnceLock<(String, String)> = OnceLock::new();
+    let cache = if density == 2 { &DOUBLE } else { &NORMAL };
+    cache.get_or_init(|| {
+        let d = u32::from(density);
+        let size = 32 * d;
+        let image = RgbaImage::from_fn(25 * size, 2 * size, |x, y| {
+            let t = (x / size) as f32 / 24.;
+            let u = t * t * (3. - 2. * t);
+            let peak = (std::f32::consts::PI * t).sin();
+            let down = y >= size;
+            let press = if down { 0.87 } else { 1. };
+            let r = (16. - 5. * u - 1.5 * peak) * press;
+            let scale = press * (1. - 0.12 * peak);
+            let mut coverage = 0.;
+            for i in 0..4 {
+                for j in 0..4 {
+                    let sample = |p: u32, n: u32| {
+                        ((p % size) as f32 + (n as f32 + 0.5) / 4.) / d as f32 - 16.
+                    };
+                    let a = sample(x, i).abs();
+                    let b = (sample(y, j) - if down { 1. } else { 0. }).abs();
+                    let arm = |a: f32, b: f32| {
+                        (a - r).abs() <= 0.675 * press && b <= r && b >= r - 4. * press
+                    };
+                    if (a - b).abs() <= 1.28 * scale && a + b <= 8. * scale {
+                        coverage += 1.;
+                    } else if arm(a, b) || arm(b, a) {
+                        coverage += u;
+                    }
+                }
+            }
+            Rgba([255, 255, 255, (coverage * 255. / 16.).round() as u8])
+        });
+        starcore::terminal_graphics::assets::encode_skin(&image)
+            .expect("bounded close button atlas")
+    })
 }
 
 fn clock(seconds: f64) -> String {

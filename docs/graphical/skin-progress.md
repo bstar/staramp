@@ -988,3 +988,14 @@ a missing or incomplete desktop palette retains the last working colors.
 Regression checks cover changed, unchanged, missing and incomplete palettes,
 named-theme isolation, and polling throttling. The Linux suite passed 920
 unit tests (5 ignored), 12 embedding tests, and both command integration tests.
+
+## STAR/WM Viewfinder close controls
+
+The rack headers, desktop fold buttons, filter, settings and EQ dialogs
+share the Viewfinder hover animation. The brackets enter over 245 ms and
+leave over 205 ms. Reduced motion shows the final state immediately.
+The skinned renderer uses cached 1x and 2x alpha masks. Path-only clients
+animate the brackets around a fixed X. The hit regions and actions stay
+unchanged. The native-window suite passed 969 tests with six ignored,
+including hover reversal, reduced motion, both rack densities and click
+routing. The render harness writes viewfinder-1x.png and viewfinder-2x.png.

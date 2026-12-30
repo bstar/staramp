@@ -278,13 +278,7 @@ impl Rack<'_> {
             FONT,
             true,
         );
-        native::close_button(
-            s,
-            R::new(x + width - 44, y + 11, 30, 28),
-            c,
-            "filter:close",
-            self.skin.hovered.as_deref() == Some("filter:close"),
-        );
+        self.close_button(s, R::new(x + width - 44, y + 11, 30, 28), c, "filter:close");
         classic::label(
             s,
             R::new(x + 20, y + 50, width - 40, 24),
@@ -421,13 +415,7 @@ impl Rack<'_> {
             FONT,
             true,
         );
-        native::close_button(
-            s,
-            R::new(x + width - 44, y + 11, 30, 28),
-            c,
-            "popup:close",
-            self.skin.hovered.as_deref() == Some("popup:close"),
-        );
+        self.close_button(s, R::new(x + width - 44, y + 11, 30, 28), c, "popup:close");
         classic::label(
             s,
             R::new(x + 20, y + 50, width - 40, 24),
@@ -795,13 +783,7 @@ impl Rack<'_> {
             FONT,
             true,
         );
-        native::close_button(
-            s,
-            R::new(x + width - 44, y + 9, 30, 28),
-            c,
-            "popup:close",
-            self.skin.hovered.as_deref() == Some("popup:close"),
-        );
+        self.close_button(s, R::new(x + width - 44, y + 9, 30, 28), c, "popup:close");
         for (i, line) in title.iter().enumerate() {
             classic::label(
                 s,

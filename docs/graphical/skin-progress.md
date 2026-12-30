@@ -9,6 +9,14 @@ hashes. Design selection is separate from acceptance of the application.
 
 ## Production implementation
 
+### Visualizer width
+
+The analyzer retains its left edge beside the clock. Each column uses its
+proportional position across the display, leaving the standard inset on the
+right. Native surface tests check both edges at 586, 729, 818, 836 and 1352
+pixels for LEDs, bars, peaks, dots and waveforms. A Wayland comparison at
+836 pixels confirmed that the first LED and clock stayed in place.
+
 ### Import selection
 
 Album checkboxes and Space share folder-based selection across folded and

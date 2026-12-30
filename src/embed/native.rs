@@ -257,6 +257,30 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+// Round shared boundaries instead of rounding the pitch once. This keeps
+// both edges fixed, including when the analyzer width is not a multiple of
+// the sample count. Gaps belong between bars only.
+fn analyzer_columns(
+    width: u16,
+    count: usize,
+    gap: u16,
+    dots: bool,
+) -> impl Iterator<Item = (u16, u16)> {
+    let count = count.min(usize::from(width)).max(1) as u32;
+    let gap = u32::from(gap).min((u32::from(width) / count).saturating_sub(1));
+    let boundary = move |i: u32| i * (u32::from(width) + gap) / count;
+    (0..count).map(move |i| {
+        if dots {
+            let size = 2.min(u32::from(width) / count);
+            let left = i * (u32::from(width) - size) / (count - 1).max(1);
+            (left as u16, size as u16)
+        } else {
+            let left = boundary(i);
+            (left as u16, (boundary(i + 1) - left - gap) as u16)
+        }
+    })
+}
+
 // A single tiled alpha mask keeps the pattern fixed within each segment.
 // Tinting it per row preserves the Playtronics gradient at any bar width.
 fn lit_segment(
@@ -618,7 +642,6 @@ pub(super) fn player_surface(
     } else {
         display_h.saturating_sub(header * 2 + 16)
     };
-    let pad = pad * 2;
     if analyzer_height > 2 {
         if state.loading {
             loading_indicator(
@@ -631,12 +654,13 @@ pub(super) fn player_surface(
             );
         } else if state.vis_mode.needs_waveform() {
             let count = width.clamp(1, 256);
-            let step = (width / count).max(1);
             let mut previous = analyzer_height / 2;
-            for i in 0..count {
+            for (i, (offset, step)) in
+                analyzer_columns(width, usize::from(count), 0, false).enumerate()
+            {
                 let sample = state
                     .wave
-                    .get(usize::from(i) * state.wave.len() / usize::from(count))
+                    .get(i * state.wave.len() / usize::from(count))
                     .copied()
                     .unwrap_or(0.)
                     .clamp(-1., 1.);
@@ -654,7 +678,7 @@ pub(super) fn player_surface(
                 };
                 s.fill(
                     R::new(
-                        x + i * step,
+                        x + offset,
                         analyzer_top + top,
                         step,
                         height.min(analyzer_height - top),
@@ -673,8 +697,17 @@ pub(super) fn player_surface(
                     .count(width / graphics.cell_width.max(1))
                     .clamp(1, 128)
             };
-            let step = (width / bands as u16).max(1);
-            for i in 0..bands {
+            let columns = analyzer_columns(
+                width,
+                bands,
+                if state.vis_mode == VisMode::Leds {
+                    3
+                } else {
+                    2
+                },
+                state.vis_mode == VisMode::Dots,
+            );
+            for (i, (offset, bar_width)) in columns.enumerate() {
                 let level = state
                     .bands
                     .get(i * state.bands.len() / bands)
@@ -684,10 +717,7 @@ pub(super) fn player_surface(
                 let bar_h = ((f32::from(analyzer_height) * level) as u16)
                     .max(2)
                     .min(analyzer_height);
-                let bx = x + i as u16 * step;
-                if bx + step > w - pad {
-                    break;
-                }
+                let bx = x + offset;
                 if matches!(state.vis_mode, VisMode::Leds | VisMode::Dots) {
                     let size = 2;
                     let pitch = 3.max(usize::from(analyzer_height) / 32);
@@ -695,11 +725,7 @@ pub(super) fn player_surface(
                         let rect = R::new(
                             bx,
                             analyzer_top + analyzer_height - dy - size.min(analyzer_height - dy),
-                            if state.vis_mode == VisMode::Dots {
-                                2.min(step)
-                            } else {
-                                step.saturating_sub(3).max(1)
-                            },
+                            bar_width,
                             size.min(analyzer_height - dy),
                         );
                         if dy < (f32::from(analyzer_height) * level) as u16 {
@@ -715,12 +741,7 @@ pub(super) fn player_surface(
                     }
                 } else {
                     s.fill(
-                        R::new(
-                            bx,
-                            analyzer_top + analyzer_height - bar_h,
-                            step.saturating_sub(2).max(1),
-                            bar_h,
-                        ),
+                        R::new(bx, analyzer_top + analyzer_height - bar_h, bar_width, bar_h),
                         &accent,
                         1,
                     );
@@ -734,12 +755,7 @@ pub(super) fn player_surface(
                             .unwrap_or(level)
                             .clamp(0., 1.)) as u16;
                     s.fill(
-                        R::new(
-                            bx,
-                            analyzer_top + analyzer_height - 2 - peak,
-                            step.saturating_sub(2).max(1),
-                            2,
-                        ),
+                        R::new(bx, analyzer_top + analyzer_height - 2 - peak, bar_width, 2),
                         &fg,
                         0,
                     );
@@ -1122,12 +1138,13 @@ fn compact_surface(
             );
         } else if state.vis_mode.needs_waveform() {
             let count = width.clamp(1, 256);
-            let step = (width / count).max(1);
             let mut previous = analyzer_height / 2;
-            for i in 0..count {
+            for (i, (offset, step)) in
+                analyzer_columns(width, usize::from(count), 0, false).enumerate()
+            {
                 let sample = state
                     .wave
-                    .get(usize::from(i) * state.wave.len() / usize::from(count))
+                    .get(i * state.wave.len() / usize::from(count))
                     .copied()
                     .unwrap_or(0.)
                     .clamp(-1., 1.);
@@ -1145,7 +1162,7 @@ fn compact_surface(
                 };
                 s.fill(
                     R::new(
-                        x + i * step,
+                        x + offset,
                         analyzer_top + top,
                         step,
                         height.min(analyzer_height - top),
@@ -1157,16 +1174,13 @@ fn compact_surface(
             }
         } else if state.vis_mode != VisMode::Off {
             let bands = state.bands.len().clamp(1, 64);
-            let step = (width / bands as u16).max(1);
-            for i in 0..bands {
+            let columns = analyzer_columns(width, bands, 2, state.vis_mode == VisMode::Dots);
+            for (i, (offset, bar_width)) in columns.enumerate() {
                 let level = state.bands.get(i).copied().unwrap_or(0.).clamp(0., 1.);
                 let bar_h = ((f32::from(analyzer_height) * level) as u16)
                     .max(2)
                     .min(analyzer_height);
-                let bx = x + i as u16 * step;
-                if bx + step > w - pad {
-                    break;
-                }
+                let bx = x + offset;
                 if matches!(state.vis_mode, VisMode::Leds | VisMode::Dots) {
                     let size = if state.vis_mode == VisMode::Dots {
                         2
@@ -1179,11 +1193,7 @@ fn compact_surface(
                             R::new(
                                 bx,
                                 analyzer_top + analyzer_height - bar_h + dy,
-                                if state.vis_mode == VisMode::Dots {
-                                    2.min(step)
-                                } else {
-                                    step.saturating_sub(2).max(1)
-                                },
+                                bar_width,
                                 size.min(bar_h - dy),
                             ),
                             state,
@@ -1195,12 +1205,7 @@ fn compact_surface(
                     }
                 } else {
                     s.fill(
-                        R::new(
-                            bx,
-                            analyzer_top + analyzer_height - bar_h,
-                            step.saturating_sub(2).max(1),
-                            bar_h,
-                        ),
+                        R::new(bx, analyzer_top + analyzer_height - bar_h, bar_width, bar_h),
                         &accent,
                         1,
                     );
@@ -1210,12 +1215,7 @@ fn compact_surface(
                         * state.peaks.get(i).copied().unwrap_or(level).clamp(0., 1.))
                         as u16;
                     s.fill(
-                        R::new(
-                            bx,
-                            analyzer_top + analyzer_height - 2 - peak,
-                            step.saturating_sub(2).max(1),
-                            2,
-                        ),
+                        R::new(bx, analyzer_top + analyzer_height - 2 - peak, bar_width, 2),
                         &fg,
                         0,
                     );

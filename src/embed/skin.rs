@@ -1958,6 +1958,53 @@ mod tests {
         }
     }
     #[test]
+    fn analyzer_paints_through_the_right_inset_at_uneven_widths() {
+        let mut skin = PlayerSkin::new().unwrap();
+        let graphics = GraphicsConfig {
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut state = state();
+        for width in [586, 729, 818, 836, 1352] {
+            for mode in [
+                VisMode::Leds,
+                VisMode::Bars,
+                VisMode::Peaks,
+                VisMode::Dots,
+                VisMode::Wave,
+            ] {
+                state.vis_mode = mode;
+                let surface = skin
+                    .surface(width, 230, graphics, &palette(), &state, 8)
+                    .unwrap();
+                let area = surface
+                    .hits
+                    .iter()
+                    .find(|hit| hit.action == "visualizer")
+                    .unwrap()
+                    .rect;
+                let columns = surface.nodes.iter().filter_map(|node| match node {
+                    Primitive::Fill { rect, .. }
+                        if rect.y >= area.y
+                            && rect.y + rect.height <= area.y + area.height
+                            && rect.x >= area.x
+                            && rect.width < 40 =>
+                    {
+                        Some(rect)
+                    }
+                    _ => None,
+                });
+                assert_eq!(columns.clone().map(|r| r.x).min(), Some(area.x));
+                assert_eq!(
+                    columns.map(|r| r.x + r.width).max(),
+                    Some(area.x + area.width),
+                    "{width} {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn live_state_changes_keep_artwork_and_control_geometry_stable() {
         let mut skin = PlayerSkin::new().unwrap();
         let g = GraphicsConfig {

@@ -100,19 +100,14 @@ way of a MusicBrainz release search.
 
 > [!IMPORTANT]
 > Automatic lookup is **on by default**. MusicBrainz receives the artist
-> and album or song name. If the archive has no matching cover or is
-> unavailable, StarAmp sends the artist and album name to Apple's catalog.
-> To disable both services, turn off **Fetch cover art** in
+> and album or song name. To disable automatic lookup, turn off **Fetch cover art** in
 > Album settings or set `fetch = false` under `[art]`.
 
 - Results are cached under `cache/art/`, keyed on the album rather than the
   path, so a rescan or a remount keeps them.
 - Albums with no art there are remembered as such for a week, so a coverless
   library does not re-ask on every track change.
-- MusicBrainz and Apple back off independently. Apple searches are spaced
-  at least three seconds apart. A temporary failure does not count as a miss.
-- Apple artwork requires a matching artist and album title. Disc suffixes
-  such as `[Disc 2 - Blondie]` are ignored for box sets.
+- A temporary lookup failure does not count as a miss.
 
 ### When the album cannot be placed
 

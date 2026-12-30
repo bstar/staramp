@@ -234,15 +234,13 @@ fn hover_at(surface: &Surface, x: u16, y: u16) -> Option<Hover> {
     let hit = surface.hit(x, y)?;
     let mut rect = hit.rect;
     let icon = match hit.action.as_str() {
-        "modal" | "eq-plot" | "activity-body" | "am-body" => return None,
+        "modal" | "eq-plot" | "activity-body" => return None,
         a if a.starts_with("focus:") || a.ends_with(":body") || a.ends_with(":dismiss") => {
             return None
         }
         "seek" | "volume" => CursorIcon::EwResize,
         "playlist:scroll-track" => CursorIcon::NsResize,
-        "filter:field" | "eq-frequency" | "eq-gain" | "eq-width" | "eq-preamp" | "am-search" => {
-            CursorIcon::Text
-        }
+        "filter:field" | "eq-frequency" | "eq-gain" | "eq-width" | "eq-preamp" => CursorIcon::Text,
         a if a.starts_with("popup:field:") => CursorIcon::Text,
         a if a.starts_with("eq-band:") => CursorIcon::Grab,
         _ => CursorIcon::Pointer,

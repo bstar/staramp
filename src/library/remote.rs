@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::db::AlbumDetail;
-mod apple;
 
 const USER_AGENT: &str = concat!(
     "staramp/",
@@ -93,7 +92,7 @@ const RECORDING_SCORE: u64 = 90;
 /// unlikely; the chooser is there for the rest.
 const AUTO_TRIES: usize = 4;
 
-/// Give a busy primary service one retry before switching providers.
+/// Retry a busy MusicBrainz request once before backing off.
 const BUSY_RETRIES: u32 = 1;
 const BUSY_PAUSE: Duration = Duration::from_secs(1);
 
@@ -102,7 +101,6 @@ const BACKOFF_START: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(30 * 60);
 
 pub struct Fetcher {
-    apple: apple::Apple,
     agent: ureq::Agent,
     /// `cache/art`, holding one file per album identity.
     dir: PathBuf,
@@ -122,7 +120,6 @@ impl Fetcher {
             return None;
         }
         Some(Self {
-            apple: apple::Apple::default(),
             agent: agent(),
             dir,
             last_request: None,
@@ -196,34 +193,7 @@ impl Fetcher {
         if hit.is_file() {
             return Ok(Some(hit));
         }
-        let primary = self.archive_cover(artist, album, &key, &hit);
-        if matches!(primary, Ok(Some(_))) {
-            return primary;
-        }
-        let apple_key = format!("apple-{key}");
-        if self.recently_missed(&apple_key) {
-            return primary;
-        }
-        match self.apple.lookup(&self.agent, artist, album, &hit) {
-            Ok(Some(path)) => Ok(Some(path)),
-            Ok(None) => {
-                self.remember_miss(&apple_key, &[]);
-                primary
-            }
-            // A temporary Apple failure must not block the recording search
-            // when MusicBrainz answered the album query. No Apple miss is saved.
-            Err(()) => primary,
-        }
-    }
-
-    fn archive_cover(
-        &mut self,
-        artist: &str,
-        album: &str,
-        key: &str,
-        hit: &Path,
-    ) -> Result<Option<PathBuf>, ()> {
-        if self.recently_missed(key) {
+        if self.recently_missed(&key) {
             return Ok(None);
         }
         if self.quiet_until.is_some_and(|t| Instant::now() < t) {
@@ -246,10 +216,10 @@ impl Fetcher {
             .take(AUTO_TRIES)
         {
             match self.art_for(release) {
-                Ok(Some(bytes)) => match std::fs::write(hit, &bytes) {
+                Ok(Some(bytes)) => match std::fs::write(&hit, &bytes) {
                     Ok(()) => {
                         tracing::info!("fetched a cover for {artist} - {album}");
-                        return Ok(Some(hit.to_path_buf()));
+                        return Ok(Some(hit));
                     }
                     Err(e) => {
                         tracing::debug!("caching {}: {e}", hit.display());
@@ -268,7 +238,7 @@ impl Fetcher {
         // Nothing could be taken on its own. Remember what was on offer, so
         // the chooser can show it later without asking the service again, and
         // so a coverless album does not repeat this on every track change.
-        self.remember_miss(key, &candidates);
+        self.remember_miss(&key, &candidates);
         Ok(None)
     }
 
@@ -410,8 +380,7 @@ impl Fetcher {
                 None,
             )
         );
-        self.apple = apple::Apple::default();
-        for key in [format!("apple-{album}"), album, song] {
+        for key in [album, song] {
             let _ = std::fs::remove_file(self.miss_path(&key));
         }
         self.quiet_until = None;

@@ -287,7 +287,7 @@ impl Eq {
 pub struct Art {
     /// Look covers up on the Cover Art Archive when the files have none.
     ///
-    /// Enabled by default. MusicBrainz and Apple receive search metadata.
+    /// Enabled by default. MusicBrainz receives search metadata.
     pub fetch: bool,
     /// Optional external image viewer command. The full-resolution image path
     /// is appended as the final argument; an empty list uses the desktop's
@@ -565,7 +565,7 @@ buttons = "auto"
 
 [art]
 # MusicBrainz receives artist and album or song names for missing covers.
-# Apple receives artist and album names as a fallback. Set false for local art only.
+# Set false for local art only.
 fetch = true
 # Optional external viewer. Arguments are passed directly, never through a
 # shell, and the full-resolution image path is appended last.

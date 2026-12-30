@@ -99,8 +99,7 @@ panel's settings.
 - The Discord desktop client must be running. Discord's browser and mobile
   clients do not expose the local socket.
 - Discord's local RPC presents third-party applications as `Playing`, so the
-  visible heading is `Playing STAR/AMP`. The Spotify-only `Listening`
-  treatment cannot be selected by an ordinary RPC client.
+  visible heading is `Playing STAR/AMP`.
 
 ### Album art on the card
 

@@ -392,7 +392,7 @@ fn activity_for(presence: &Presence, lastfm_username: &str) -> Activity<'static>
 
     // Legcord's arRPC bridge clears an activity when its IPC socket closes and
     // only fills a missing name after an asynchronous application lookup. Send
-    // the name explicitly, as Spotify's native presence does, so there is
+    // the name explicitly so there is
     // never a transient nameless activity for Discord to discard.
     let mut activity = Activity::new()
         .name("STAR/AMP")

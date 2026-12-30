@@ -1,15 +1,7 @@
 name: arch
 
+# Development checks run locally. Reserve Actions for explicit runs and releases.
 on:
-  push:
-    branches: [main]
-    paths-ignore: &docs
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - 'LICENSES/**'
-  pull_request:
-    paths-ignore: *docs
   workflow_call:
   workflow_dispatch:
 

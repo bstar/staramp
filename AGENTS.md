@@ -11,11 +11,11 @@ add a tool-specific notes file or directory beside it; every assistant reads
 
 ## Commits
 
-Commit each change on `main` once it builds and its tests pass, and push it.
+Commit each change on `main` locally once it builds and its tests pass. During heavy development keep commits local unless the user explicitly requests a push.
 One commit is one logical change: a feature, a fix, a refactor, a docs update,
 a dependency bump. Work that spans several of these is several commits, staged
 by path and made as each part is done, not at the end of a session. Do not leave
-tested work uncommitted or unpushed between sessions, and never make empty or
+tested work uncommitted between sessions, and never make empty or
 filler commits. Work that does not build or pass its tests stays uncommitted.
 
 ## One branch, one history
@@ -250,21 +250,13 @@ nix develop -c cargo build --release
 fails evaluation rather than merely failing to build. An Intel Mac needs the
 plain `cargo` route.
 
-## CI does not run on branch pushes
+## Local development checks
 
-`ci.yml` triggers on `push` to `main` and on `pull_request` only, so a branch
-push matches neither. Before the history was flattened this is how three
-darwin defects reached a branch that already contained the `macos-14` job
-meant to catch them: a `cfg(target_os = "linux")` function called from an
-ungated test, a `sun_path` limit measured against Linux's 108 bytes where
-darwin's is 104, and a `LIBCLANG_PATH` that resolves to a directory containing
-no libclang. All three are fixed on `main`, and every push to `main` and every
-tag now runs the job.
-
-**This is deliberate and is not to be changed yet.** Widening the trigger to
-branches waits until the macOS build has stabilised *and reached parity with
-Linux*. Parity is the gate, not "it compiles". Until then the local loop is
-the check before a push to `main`:
+During heavy development, run checks locally on Linux and use the configured
+Mac over SSH for Apple builds. Use the local checkout and cached dependencies.
+Keep GitHub and hosted Actions out of the development loop. Pushes to branches
+and pull requests must not trigger Actions. Release tags and manual workflows
+are reserved for explicitly requested release work.
 
 ```sh
 cargo fmt --check

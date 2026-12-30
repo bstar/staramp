@@ -35,6 +35,7 @@ pub enum Action {
     NextCover,
     TogglePlaylistPanel,
     ToggleHistoryPanel,
+    OpenImport,
     OpenPlaylistPicker,
     ToggleEqEnabled,
     NextEqPreset,
@@ -516,6 +517,12 @@ pub const BINDINGS: &[Binding] = &[
         group: "windows",
     },
     Binding {
+        action: Action::OpenImport,
+        keys: "F2",
+        label: "import albums",
+        group: "windows",
+    },
+    Binding {
         action: Action::OpenPlaylistPicker,
         keys: "alt+e",
         label: "choose a playlist",
@@ -834,6 +841,7 @@ pub fn resolve(k: KeyEvent) -> Option<Action> {
         // binding Esc to quit means every Alt binding is one dropped byte away
         // from closing the player. Esc only dismisses overlays.
         (Char('q'), false, _, false) => Action::Quit,
+        (F(2), false, false, false) => Action::OpenImport,
         (Esc, ..) => Action::CloseOverlay,
         (Char('?'), ..) | (F(1), ..) => Action::Help,
 

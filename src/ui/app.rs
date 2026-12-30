@@ -2091,6 +2091,27 @@ pub struct App {
     audio_output: Option<String>,
 }
 
+fn open_import_window() -> Result<()> {
+    let binary = std::env::current_exe()?;
+    for terminal in ["xdg-terminal-exec", "kitty"] {
+        let mut command = std::process::Command::new(terminal);
+        if terminal == "kitty" {
+            command.arg("-e");
+        }
+        match command.arg(&binary).args(["import", "--pick"]).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("run staramp import --pick in another terminal")
+}
+
 impl App {
     fn audio_request(&self, request: &str) -> String {
         if let Some(mirror) = &self.session.link {
@@ -2140,6 +2161,19 @@ impl App {
         cfg: &crate::config::Config,
     ) -> Result<Self> {
         Self::on(Arc::new(crate::vfs::Vfs::local(library_root)), items, cfg)
+    }
+
+    pub fn new_import(
+        root: PathBuf,
+        items: Vec<QueueItem>,
+        cfg: &crate::config::Config,
+    ) -> Result<Self> {
+        let player = Arc::new(Player::new(
+            Arc::new(crate::vfs::Vfs::local(root)),
+            cfg.output.fixed_rate(),
+            cfg.disk.warm_on_pause.then(|| cfg.disk.warm_max_bytes()),
+        )?);
+        Self::build_player(player, items, cfg, true)
     }
 
     /// As `new`, over a library that may not be on this machine.
@@ -3042,6 +3076,15 @@ impl App {
         items: Vec<QueueItem>,
         cfg: &crate::config::Config,
     ) -> Result<Self> {
+        Self::build_player(player, items, cfg, false)
+    }
+
+    fn build_player(
+        player: Arc<Player>,
+        items: Vec<QueueItem>,
+        cfg: &crate::config::Config,
+        reviewing: bool,
+    ) -> Result<Self> {
         player.set_queue_tracks(items);
         // Before anything asks the queue where it is. A resume looks its track
         // up by URI and jumps to it, and it has to jump into the order the
@@ -3069,11 +3112,15 @@ impl App {
         // Provider switches control submission; the history panel is merely a
         // view and may stay closed for the whole session.
         let [lastfm, listenbrainz] = network_scrobblers(cfg);
-        let activity = crate::activity::Handle::spawn(lastfm, listenbrainz)?;
+        let activity = if reviewing {
+            crate::activity::Handle::inactive()
+        } else {
+            crate::activity::Handle::spawn(lastfm, listenbrainz)?
+        };
 
         // Desktop integration is best-effort: no session bus means no MPRIS,
         // not a player that refuses to start.
-        let mpris = if crate::mpris::session_bus_available() {
+        let mpris = if !reviewing && crate::mpris::session_bus_available() {
             crate::mpris::spawn(Arc::clone(&player), activity.control())
         } else {
             None
@@ -3090,18 +3137,22 @@ impl App {
         let ipc_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (import_release_tx, import_release_rx) = crossbeam_channel::bounded(1);
         let view = crate::view::shared();
-        let ipc_path = crate::ipc::spawn_controlled(
-            Arc::clone(&player),
-            Arc::clone(&view),
-            Arc::clone(&ipc_stop),
-            activity.control(),
-            import_release_tx.clone(),
-        );
+        let ipc_path = if reviewing {
+            None
+        } else {
+            crate::ipc::spawn_controlled(
+                Arc::clone(&player),
+                Arc::clone(&view),
+                Arc::clone(&ipc_stop),
+                activity.control(),
+                import_release_tx.clone(),
+            )
+        };
         if let Some(p) = &ipc_path {
             tracing::info!("ipc listening on {}", p.display());
         }
 
-        let sonic = if player.vfs().is_remote() {
+        let sonic = if reviewing || player.vfs().is_remote() {
             None
         } else {
             player
@@ -4233,7 +4284,7 @@ impl App {
         let activity_position = self.player.state.position_secs();
         let activity_duration = self.player.state.duration_secs();
         self.activity.observe(
-            !self.is_mirror(),
+            !self.is_mirror() && self.import.is_none(),
             activity_revision,
             activity_state,
             activity_item.clone(),
@@ -4241,7 +4292,7 @@ impl App {
             activity_duration,
         );
         self.discord.observe(
-            !self.is_mirror(),
+            !self.is_mirror() && self.import.is_none(),
             activity_revision,
             activity_state,
             activity_item,
@@ -4609,6 +4660,9 @@ impl App {
     /// Best effort: a config that cannot be written is a setting that lasts
     /// the session, not a player that stops.
     fn flush_settings(&mut self) {
+        if self.import.is_some() {
+            return;
+        }
         self.collect_settings();
         if self.saving.pending.is_empty() {
             return;
@@ -5809,6 +5863,7 @@ impl App {
                 OpenFilter
                     | OpenLibrary
                     | LoadLibrary
+                    | OpenImport
                     | OpenPlaylistPicker
                     | SavePlaylist
                     | TagRow
@@ -6104,6 +6159,11 @@ impl App {
                     self.panels.focus = Focus::History;
                 } else if self.panels.focus == Focus::History {
                     self.panels.focus = Focus::Player;
+                }
+            }
+            OpenImport => {
+                if let Err(error) = open_import_window() {
+                    self.note(format!("cannot open import review: {error}"));
                 }
             }
             OpenPlaylistPicker => {

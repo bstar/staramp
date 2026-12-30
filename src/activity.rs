@@ -612,6 +612,19 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// Auditions never open the history store or drain pending submissions.
+    pub fn inactive() -> Self {
+        let (tx, _) = unbounded();
+        Self {
+            tx,
+            snapshot: Arc::new(Mutex::new(Snapshot::default())),
+            worker: None,
+            last_sent: Instant::now(),
+            last_revision: u64::MAX,
+            last_state: PlayState::Stopped,
+        }
+    }
+
     pub fn spawn(lastfm: bool, listenbrainz: bool) -> Result<Self> {
         // Open synchronously so startup reports an unusable activity store.
         let store = Store::open()?;

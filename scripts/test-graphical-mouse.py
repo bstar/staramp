@@ -29,7 +29,7 @@ parser.add_argument('--local-hover', action='store_true', help='check queue hove
 parser.add_argument('--motion-burst', action='store_true', help='check rapid hover input before closing')
 parser.add_argument('--fold-playlist', action='store_true', help='collapse and expand the playlist repeatedly at both densities')
 parser.add_argument('--imports', action='store_true', help='launch the graphical import reviewer with a disposable album')
-parser.add_argument('--orphan-player', action='store_true', help='verify import recovers a disconnected idle player')
+parser.add_argument('--orphan-player', action='store_true', help='verify import preserves a disconnected idle player')
 args = parser.parse_args()
 if args.orphan_player and not args.imports:
     parser.error('--orphan-player requires --imports')
@@ -51,6 +51,15 @@ with tempfile.TemporaryDirectory(prefix='staramp-mouse-') as temporary:
     subprocess.run([binary, 'scrobble', 'status'], env=env, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
     launch = [binary, 'graphical']
+    if not args.imports:
+        terminal = root / 'xdg-terminal-exec'
+        terminal.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import json, sys
+Path.home().joinpath('launch.json').write_text(json.dumps(sys.argv[1:]))
+""")
+        terminal.chmod(0o700)
+        env['PATH'] = str(root) + os.pathsep + env['PATH']
     orphan = None
     if args.imports:
         library = root / 'library'
@@ -63,7 +72,17 @@ with tempfile.TemporaryDirectory(prefix='staramp-mouse-') as temporary:
             audio.setparams((1, 2, 44100, 0, 'NONE', 'not compressed'))
             audio.writeframes(b'\0\0' * 4410)
         (root / 'config/config.toml').write_text(f'library_root = "{library}"\n')
-        launch = [binary, 'import', '--graphical', str(staging)]
+        picker = root / 'starfold'
+        picker.write_text("""#!/usr/bin/env python3
+import os
+from pathlib import Path
+assert os.environ['PT_PICK_DIRECTORY'] == '1'
+assert 'PT_PICK_MULTIPLE' not in os.environ and 'PT_SAVE_NAME' not in os.environ
+Path(os.environ['PT_PICKER_OUTPUT']).write_text(os.environ['TEST_INBOX'] + chr(10))
+""")
+        picker.chmod(0o700)
+        env.update(PATH=str(root) + os.pathsep + env['PATH'], TEST_INBOX=str(staging))
+        launch = [binary, 'import', '--graphical', '--pick']
         if args.orphan_player:
             orphan = subprocess.Popen([binary, '--graphical-server', 'player'], env=env,
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -156,6 +175,17 @@ with tempfile.TemporaryDirectory(prefix='staramp-mouse-') as temporary:
             pump(.2)
             assert child.poll() is None, diagnostic()
         pump(2)
+        if not args.imports:
+            os.write(master, b'\x1b[12~')  # F2
+            deadline = time.monotonic() + 10
+            while not (root / 'launch.json').exists():
+                pump(.1)
+                assert time.monotonic() < deadline, 'F2 did not launch an import window'
+            assert json.loads((root / 'launch.json').read_text()) == [binary, 'import', '--pick']
+        elif orphan is not None:
+            assert orphan.poll() is None
+            status = subprocess.check_output([binary, 'ctl', 'status'], env=env, timeout=5)
+            assert json.loads(status)['index'] == 0
         if args.resize:
             deadline = time.monotonic() + 20
             while not re.search(rb'\x1b_Ga=(?:T|p),', output):
@@ -300,9 +330,11 @@ with tempfile.TemporaryDirectory(prefix='staramp-mouse-') as temporary:
         assert b'panicked at' not in output, bytes(output[-2000:])
         if args.imports:
             if orphan is not None:
-                assert orphan.wait(timeout=5) == 0, 'Idle player did not shut down cleanly'
+                assert orphan.poll() is None, 'Import stopped the existing player'
+                subprocess.run([binary, 'ctl', 'status'], env=env, check=True,
+                               capture_output=True, timeout=5)
                 print(json.dumps({'attached_player_protected': True,
-                                  'disconnected_idle_player_recovered': True}))
+                                  'disconnected_idle_player_preserved': True}))
             assert (root / 'data/imports.sqlite').is_file(), 'Import reviewer did not index staging'
             assert not (root / 'data/index.sqlite').exists(), 'Import preview created a permanent index'
             assert track.is_file(), 'Preview removed the staged album'

@@ -192,7 +192,10 @@ enum Command {
     },
     /// Review, audition, import or quarantine albums from a staging directory.
     Import {
-        /// Inbox root. Defaults to `[imports] staging_root`.
+        /// Choose an inbox in STAR/FOLD, even with a configured staging root.
+        #[arg(long, conflicts_with = "staging")]
+        pick: bool,
+        /// Inbox root. Defaults to `[imports] staging_root`, then STAR/FOLD.
         staging: Option<PathBuf>,
         /// Rejected albums are moved here. Defaults to `[imports] quarantine_root`.
         #[arg(long)]
@@ -316,7 +319,20 @@ fn main() -> Result<()> {
         }
     }
 
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Some(Command::Import { staging, pick, .. }) = &mut cli.command {
+        if staging.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal() {
+            let initial = config::Config::load()?.imports.staging_root;
+            if *pick || initial.is_none() {
+                let Some(path) = pick_import_directory(initial.as_deref())? else {
+                    return Ok(());
+                };
+                *staging = Some(path);
+            }
+        } else if *pick {
+            anyhow::bail!("STAR/FOLD import selection requires an interactive terminal");
+        }
+    }
 
     #[cfg(feature = "terminal-graphics")]
     if let Some(name) = &cli.graphical_relay {
@@ -339,6 +355,7 @@ fn main() -> Result<()> {
             staging,
             quarantine,
             graphical,
+            ..
         }) = &cli.command
         {
             let local_interactive = io::stdin().is_terminal()
@@ -449,6 +466,7 @@ fn main() -> Result<()> {
             staging,
             quarantine,
             graphical,
+            ..
         }) => {
             anyhow::ensure!(
                 !graphical,
@@ -976,23 +994,35 @@ fn cmd_import(staging: Option<PathBuf>, quarantine: Option<PathBuf>) -> Result<(
     cmd_import_mode(staging, quarantine, None)
 }
 
-fn prepare_import_session() -> Result<()> {
-    let Some(owner) = mirror::Mirror::connect() else {
-        return Ok(());
+fn pick_import_directory(initial: Option<&Path>) -> Result<Option<PathBuf>> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("selection");
+    let status = std::process::Command::new("starfold")
+        .args(initial.filter(|dir| dir.is_dir()))
+        .env("PT_PICKER_OUTPUT", &output)
+        .env("PT_PICK_DIRECTORY", "1")
+        .env_remove("PT_SAVE_NAME")
+        .env_remove("PT_PICK_MULTIPLE")
+        .status()
+        .context(
+            "cannot start starfold — install STAR/FOLD or pass a directory to staramp import",
+        )?;
+    anyhow::ensure!(status.success(), "STAR/FOLD exited with {status}");
+    read_import_selection(&output)
+}
+
+fn read_import_selection(output: &Path) -> Result<Option<PathBuf>> {
+    let text = match std::fs::read_to_string(output) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
     };
+    let path = PathBuf::from(text.strip_suffix('\n').unwrap_or(&text));
     anyhow::ensure!(
-        owner.ask("release-for-import").as_deref() == Some("ok"),
-        "STAR/AMP still owns playback. Quit its player window before opening import mode; closing the terminal can leave its background session running."
+        text.lines().count() == 1 && path.is_absolute() && path.is_dir(),
+        "expected one existing directory from STAR/FOLD"
     );
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    while owner.alive() {
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "STAR/AMP is still finishing its background session; retry import shortly"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    Ok(())
+    Ok(Some(path))
 }
 
 fn cmd_import_mode(
@@ -1009,15 +1039,14 @@ fn cmd_import_mode(
         .or(cfg.imports.quarantine_root.clone())
         .unwrap_or_else(|| default_import_quarantine(&staging));
 
-    // Import mode owns an audio player just like the ordinary TUI. Do not
-    // quietly start a second leader and contend for the audio device or IPC
-    // socket when STAR/AMP is already open elsewhere.
-    prepare_import_session()?;
-    let socket = ipc::socket_path()?;
-    anyhow::ensure!(
-        ipc::claim_session(&socket),
-        "another STAR/AMP instance started — close it before opening import mode"
-    );
+    // Only reviewers share imports.sqlite and move staging folders.
+    let lease = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(paths::import_index_file()?.with_extension("lock"))?;
+    lease
+        .try_lock()
+        .context("another STAR/AMP import review is active")?;
 
     eprintln!("scanning staging library at {}…", staging.display());
     let mut albums = library::import::discover(&staging, &library)?;
@@ -1046,7 +1075,7 @@ fn cmd_import_mode(
             &cfg.ui.graphics
         }));
     let buttons = ui::graphics::Buttons::parse(&cfg.ui.buttons);
-    let mut app = ui::app::App::new(staging.clone(), items, &cfg)?;
+    let mut app = ui::app::App::new_import(staging.clone(), items, &cfg)?;
     app.set_graphics(graphics);
     app.set_buttons_mode(buttons);
     app.set_import_mode(staging, library, quarantine, albums);
@@ -2173,11 +2202,7 @@ fn launch_graphical_import(
     let quarantine = quarantine
         .or(cfg.imports.quarantine_root.clone())
         .unwrap_or_else(|| default_import_quarantine(&staging));
-    prepare_import_session()?;
-    // Start the import-aware backend before attaching the ordinary renderer.
-    // Its own graphical socket keeps import rendering separate while retaining
-    // the ordinary playback-owner lease and the shared CORE launch protocol.
-    let name = format!("{}-imports", cli.session);
+    let name = format!("imports-{}", std::process::id());
     let socket = starcore::terminal_graphics::session::socket_path(
         &paths::runtime_dir()?.join("graphical"),
         &name,
@@ -2186,7 +2211,8 @@ fn launch_graphical_import(
         std::os::unix::net::UnixStream::connect(&socket).is_err(),
         "an import review session is already running — close it before opening another"
     );
-    let log = paths::log_dir()?.join("import-session.log");
+    let logs = tempfile::tempdir()?;
+    let log = logs.path().join("import-session.log");
     starcore::fs::write_private(&log, b"")?;
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .args(["--graphical-server", &name, "import"])
@@ -2699,6 +2725,28 @@ mod launch_tests {
     }
 
     #[test]
+    fn import_picker_requires_exactly_one_directory_or_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("selection");
+        assert_eq!(read_import_selection(&output).unwrap(), None);
+        let folder = dir.path().join("album folder ");
+        std::fs::create_dir(&folder).unwrap();
+        let line = format!("{}\n", folder.display());
+        std::fs::write(&output, &line).unwrap();
+        assert_eq!(read_import_selection(&output).unwrap(), Some(folder));
+        for invalid in [
+            line.repeat(2),
+            format!("{}\n", output.display()),
+            ".".into(),
+        ] {
+            std::fs::write(&output, invalid).unwrap();
+            assert!(read_import_selection(&output).is_err());
+        }
+        assert!(Cli::try_parse_from(["staramp", "import", "--pick"]).is_ok());
+        assert!(Cli::try_parse_from(["staramp", "import", "--pick", "dir"]).is_err());
+    }
+
+    #[test]
     fn graphical_import_keeps_its_staging_and_quarantine_arguments() {
         let cli = Cli::try_parse_from([
             "staramp",
@@ -2714,6 +2762,7 @@ mod launch_tests {
                 staging,
                 quarantine,
                 graphical,
+                ..
             }) => {
                 assert!(graphical);
                 assert_eq!(staging, Some(PathBuf::from("inbox with spaces")));

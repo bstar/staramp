@@ -2646,6 +2646,9 @@ impl Controller for Rack<'_> {
         self.cells = c.cell_presentation.unwrap_or(false);
     }
     fn detached(&mut self) {
+        if self.app.frontend_attached && self.app.import.is_some() {
+            self.app.quit = true;
+        }
         self.app.frontend_attached = false;
         self.audio.detached(self.app);
         // A mirror exists for its window. The player it mirrors keeps playing.

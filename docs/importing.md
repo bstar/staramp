@@ -6,7 +6,14 @@ player, and import or reject whole albums from there.
 
 ## Setting it up
 
-Configure the two roots once:
+Press **F2** in the local player to open a review window through
+xdg-terminal-exec or Kitty. In STAR/FOLD, navigate into the inbox folder and
+confirm the selection. Escape cancels. You can also run `staramp import --pick`
+or choose **Import albums with STAR/FOLD** from the desktop launcher.
+
+Interactive `staramp import` opens STAR/FOLD unless you configure a staging root.
+The picker starts at that root when available and leaves the setting unchanged.
+To configure both roots, use
 
 ```toml
 [imports]
@@ -28,18 +35,16 @@ Kitty (or a terminal with the STAR/CORE graphics integration):
 staramp import --graphical ~/Downloads/ALBUMS
 ```
 
-Quit an open STAR/AMP player first: import review owns playback and must
-not silently join the permanent-library queue. The graphical reviewer uses a
+Ordinary players can stay open and keep playing. The reviewer auditions
+tracks independently, leaving the player queue, media keys, history and saved
+session alone. Only one reviewer can use `imports.sqlite` at a time.
+
+The graphical reviewer uses a
 separate import session and the same staging index, duplicate decisions, and
 verified import transactions as the terminal reviewer. Right-click an album
 heading or one of its tracks to import or reject the whole album, including
 when its heading is folded. The graphical flag currently reviews local staging
 directories; it does not start an SSH import session.
-
-If a terminal was closed or killed, a disconnected graphical player that is
-paused or stopped is shut down cleanly when import review starts. Its normal session is
-saved first. An attached window, playing audio, or an album transaction in
-progress still blocks import review; quit that player normally and try again.
 
 When no quarantine is configured, the first form uses the sibling directory
 `~/Downloads/ALBUMS-rejected`.

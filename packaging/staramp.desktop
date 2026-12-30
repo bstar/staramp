@@ -8,3 +8,8 @@ Icon=staramp
 Terminal=true
 Categories=AudioVideo;Audio;Player;
 Keywords=music;audio;player;winamp;flac;
+Actions=Import;
+
+[Desktop Action Import]
+Name=Import albums with STAR/FOLD
+Exec=staramp import --pick

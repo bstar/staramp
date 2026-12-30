@@ -75,7 +75,16 @@ Play when paused or stopped, in both graphical and terminal presentations.
 Run `staramp` for the native Rust Classic rack when supported by the terminal;
 it falls back to cells otherwise. `staramp --cells` explicitly selects cells.
 `staramp graphical` remains available as an alias. Interactive import review
-also prefers graphics, so `staramp import ~/Downloads/ALBUMS` is sufficient.
+also prefers graphics. Press **F2** in the local player to open a separate
+review window using xdg-terminal-exec or Kitty. Choose the staging folder
+in STAR/FOLD. Escape cancels. The desktop action **Import albums with STAR/FOLD**
+and `staramp import --pick` open the same picker.
+
+`staramp import ~/Downloads/ALBUMS` skips the picker. Interactive
+`staramp import` uses the configured staging root if present, otherwise
+opens STAR/FOLD. One reviewer at a time can use the staging index alongside
+ordinary players. Auditions have their own queue and leave playback controls,
+listening history and the saved player session alone.
 F9 switches graphical/cell presentation without replacing the player session.
 All sixteen themes are available with Alt+T. Selecting `system` follows the
 desktop palette while the player runs, checking once per second. Missing or

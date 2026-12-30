@@ -76,8 +76,9 @@ Run `staramp` for the native Rust Classic rack when supported by the terminal;
 it falls back to cells otherwise. `staramp --cells` explicitly selects cells.
 `staramp graphical` remains available as an alias. Interactive import review
 also prefers graphics. Press **F2** in the local player to open a separate
-review window using xdg-terminal-exec or Kitty. Choose the staging folder
-in STAR/FOLD. Escape cancels. The desktop action **Import albums with STAR/FOLD**
+review window. Native Staramp opens STAR/FOLD directly and runs review
+without a terminal. Terminal players use xdg-terminal-exec or Kitty. Choose
+the staging folder in STAR/FOLD. Escape cancels. The desktop action **Import albums with STAR/FOLD**
 and `staramp import --pick` open the same picker.
 
 `staramp import ~/Downloads/ALBUMS` skips the picker. Interactive

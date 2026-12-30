@@ -192,6 +192,10 @@ enum Command {
     },
     /// Review, audition, import or quarantine albums from a staging directory.
     Import {
+        /// Open a standalone desktop review window without a terminal.
+        #[cfg(feature = "native-window")]
+        #[arg(long, conflicts_with_all = ["graphical", "cells", "ssh"])]
+        native: bool,
         /// Choose an inbox in STAR/FOLD, even with a configured staging root.
         #[arg(long, conflicts_with = "staging")]
         pick: bool,
@@ -320,8 +324,14 @@ fn main() -> Result<()> {
     }
 
     let mut cli = Cli::parse();
+    #[cfg(feature = "native-window")]
+    let desktop_import = matches!(cli.command, Some(Command::Import { native: true, .. }));
+    #[cfg(not(feature = "native-window"))]
+    let desktop_import = false;
     if let Some(Command::Import { staging, pick, .. }) = &mut cli.command {
-        if staging.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        if staging.is_none()
+            && (desktop_import || (io::stdin().is_terminal() && io::stdout().is_terminal()))
+        {
             let initial = config::Config::load()?.imports.staging_root;
             if *pick || initial.is_none() {
                 let Some(path) = pick_import_directory(initial.as_deref())? else {
@@ -350,7 +360,7 @@ fn main() -> Result<()> {
     }
 
     #[cfg(feature = "terminal-graphics")]
-    if cli.graphical_server.is_none() {
+    if cli.graphical_server.is_none() && !desktop_import {
         if let Some(Command::Import {
             staging,
             quarantine,
@@ -420,7 +430,7 @@ fn main() -> Result<()> {
             ..
         }) = cli.command
         {
-            return cmd_import_mode(staging, quarantine, Some(&name));
+            return cmd_import_mode(staging, quarantine, Presenter::Session(&name));
         }
         return cmd_tui_mode(cli.directory, Some("off".into()), Presenter::Session(&name));
     }
@@ -472,7 +482,18 @@ fn main() -> Result<()> {
                 !graphical,
                 "graphical imports require a build with terminal-graphics enabled"
             );
-            cmd_import(staging, quarantine)
+            #[cfg(feature = "native-window")]
+            if desktop_import {
+                return cmd_import_mode(
+                    staging,
+                    quarantine,
+                    Presenter::Window {
+                        reduced_motion: false,
+                        dock: false,
+                    },
+                );
+            }
+            cmd_import_mode(staging, quarantine, Presenter::Cells)
         }
         Some(Command::Search { query, limit }) => cmd_search(query, limit),
         Some(Command::Stats) => cmd_stats(),
@@ -990,14 +1011,16 @@ fn cmd_scan(root: Option<PathBuf>, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_import(staging: Option<PathBuf>, quarantine: Option<PathBuf>) -> Result<()> {
-    cmd_import_mode(staging, quarantine, None)
-}
-
 fn pick_import_directory(initial: Option<&Path>) -> Result<Option<PathBuf>> {
     let temp = tempfile::tempdir()?;
     let output = temp.path().join("selection");
-    let status = std::process::Command::new("starfold")
+    // Playtronics can put the Starport wrapper ahead of the user's native picker.
+    let executable = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".local/bin/starfold"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| "starfold".into());
+    let status = std::process::Command::new(executable)
         .args(initial.filter(|dir| dir.is_dir()))
         .env("PT_PICKER_OUTPUT", &output)
         .env("PT_PICK_DIRECTORY", "1")
@@ -1028,7 +1051,7 @@ fn read_import_selection(output: &Path) -> Result<Option<PathBuf>> {
 fn cmd_import_mode(
     staging: Option<PathBuf>,
     quarantine: Option<PathBuf>,
-    native_session: Option<&str>,
+    presenter: Presenter<'_>,
 ) -> Result<()> {
     let cfg = config::Config::load()?;
     let library = cfg.require_library_root()?;
@@ -1068,22 +1091,19 @@ fn cmd_import_mode(
         })
         .collect();
 
-    let graphics =
-        ui::graphics::probe_if_tty(ui::graphics::Mode::parse(if native_session.is_some() {
+    let graphics = ui::graphics::probe_if_tty(ui::graphics::Mode::parse(
+        if !matches!(presenter, Presenter::Cells) {
             "off"
         } else {
             &cfg.ui.graphics
-        }));
+        },
+    ));
     let buttons = ui::graphics::Buttons::parse(&cfg.ui.buttons);
     let mut app = ui::app::App::new_import(staging.clone(), items, &cfg)?;
     app.set_graphics(graphics);
     app.set_buttons_mode(buttons);
     app.set_import_mode(staging, library, quarantine, albums);
-    #[cfg(feature = "terminal-graphics")]
-    if let Some(name) = native_session {
-        return app.run_graphical(name);
-    }
-    app.run()
+    presenter.run(&mut app)
 }
 
 fn default_import_quarantine(staging: &Path) -> PathBuf {

@@ -51,6 +51,7 @@ impl App {
         let events = EventLoop::new()?;
         let fx = crate::config::Config::load().unwrap_or_default().fx;
         let reduced_motion = reduced_motion || !fx.enabled || fx.reduced_motion;
+        self.native_window = true;
         let mut rack = self.rack()?;
         if rack.reference_colors {
             let system = crate::theme::builtin::resolve_named("system").0;

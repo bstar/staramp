@@ -6,9 +6,13 @@ player, and import or reject whole albums from there.
 
 ## Setting it up
 
-Press **F2** in the local player to open a review window through
-xdg-terminal-exec or Kitty. In STAR/FOLD, navigate into the inbox folder and
-confirm the selection. Escape cancels. You can also run `staramp import --pick`
+Press **F2** in the native player to launch STAR/FOLD directly, then review
+the selection in a separate desktop window. The equivalent command is
+`staramp import --native --pick` in builds with native window support.
+F2 in a terminal player uses xdg-terminal-exec or Kitty.
+
+The picker uses `~/.local/bin/starfold` if installed, then falls back to
+`starfold` on PATH. Navigate into the inbox folder and press **Ctrl+Enter**. Escape cancels. You can also run `staramp import --pick`
 or choose **Import albums with STAR/FOLD** from the desktop launcher.
 
 Interactive `staramp import` opens STAR/FOLD unless you configure a staging root.

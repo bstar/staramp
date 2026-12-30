@@ -999,3 +999,10 @@ animate the brackets around a fixed X. The hit regions and actions stay
 unchanged. The native-window suite passed 969 tests with six ignored,
 including hover reversal, reduced motion, both rack densities and click
 routing. The render harness writes viewfinder-1x.png and viewfinder-2x.png.
+
+Native F2 now opens a separate desktop reviewer through STAR/FOLD. The
+release build passed the isolated Sway test with the native picker, including
+Escape, Ctrl+Enter, an unconfigured staging root, concurrent player and review
+windows, and closing review. The dock and ordinary window resize checks passed
+on the release build. To include the picker in the test, pass
+`--starfold ~/.local/bin/starfold` to `scripts/test-native-dock.py`.

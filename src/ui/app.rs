@@ -2020,6 +2020,8 @@ pub struct App {
     import_release_tx: crossbeam_channel::Sender<crossbeam_channel::Sender<bool>>,
     import_release_rx: crossbeam_channel::Receiver<crossbeam_channel::Sender<bool>>,
     frontend_attached: bool,
+    native_window: bool,
+    import_window: Option<std::process::Child>,
     last_track_revision: u64,
     last_state: PlayState,
     look: Look,
@@ -2091,20 +2093,20 @@ pub struct App {
     audio_output: Option<String>,
 }
 
-fn open_import_window() -> Result<()> {
+fn open_import_window(native: bool) -> Result<std::process::Child> {
     let binary = std::env::current_exe()?;
+    if native {
+        return Ok(std::process::Command::new(binary)
+            .args(["import", "--native", "--pick"])
+            .spawn()?);
+    }
     for terminal in ["xdg-terminal-exec", "kitty"] {
         let mut command = std::process::Command::new(terminal);
         if terminal == "kitty" {
             command.arg("-e");
         }
         match command.arg(&binary).args(["import", "--pick"]).spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
-            }
+            Ok(child) => return Ok(child),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         }
@@ -3173,6 +3175,8 @@ impl App {
             import_release_tx,
             import_release_rx,
             frontend_attached: true,
+            native_window: false,
+            import_window: None,
             last_track_revision: 0,
             last_state: PlayState::Stopped,
             panels: Panels {
@@ -4148,6 +4152,19 @@ impl App {
     }
 
     fn tick_player(&mut self) {
+        if let Some(child) = &mut self.import_window {
+            match child.try_wait() {
+                Ok(None) => {}
+                result => {
+                    self.import_window = None;
+                    if !matches!(result, Ok(Some(status)) if status.success()) {
+                        self.note(
+                            "Import review failed. Check the library and inbox folders.".into(),
+                        );
+                    }
+                }
+            }
+        }
         if let Some(theme) = self
             .look
             .system_theme_watch
@@ -6162,8 +6179,13 @@ impl App {
                 }
             }
             OpenImport => {
-                if let Err(error) = open_import_window() {
-                    self.note(format!("cannot open import review: {error}"));
+                if self.import_window.is_some() {
+                    self.note("Import review is already open".into());
+                } else {
+                    match open_import_window(self.native_window) {
+                        Ok(child) => self.import_window = Some(child),
+                        Err(error) => self.note(format!("cannot open import review: {error}")),
+                    }
                 }
             }
             OpenPlaylistPicker => {

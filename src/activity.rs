@@ -1451,6 +1451,8 @@ pub fn print_snapshot() -> Result<()> {
 mod tests {
     use super::*;
 
+    mod eligibility;
+
     fn memory_store() -> Store {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();

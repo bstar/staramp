@@ -255,6 +255,7 @@ pub struct Rack<'a> {
     revision: u64,
     cells: bool,
     desktop: bool,
+    docked: bool,
     paths: bool,
     eq_dirty: bool,
     curve: Option<Curve>,
@@ -381,6 +382,7 @@ impl App {
             revision: 0,
             cells: false,
             desktop: false,
+            docked: false,
             paths: true,
             eq_dirty: false,
             curve: None,
@@ -646,7 +648,7 @@ impl Rack<'_> {
     /// The frame and title strip a desktop's deck is set in; the Rack adds
     /// the strip's controls.
     fn deck_window(&self, w: u16, h: u16, c: &Colors) -> Surface {
-        let title = "s t a r / A M P";
+        let title = "star/AMP";
         let mut s = Surface::new(w, h, native::hex(self.palette().bg));
         s.background = native::hex(self.palette().bg);
         self.frame(&mut s, R::new(0, 0, w, h), c, self.radius, false);
@@ -753,6 +755,11 @@ impl Rack<'_> {
         // Reserve the extra header control only in the rack.
         for node in &mut player.nodes {
             if let Primitive::Text { text, rect, .. } = node {
+                // The compositor supplies the wordmark for docked windows.
+                // Label the existing fold target instead of repeating the name.
+                if self.docked && rect.y == 7 && text == "star/AMP" {
+                    *text = if folded { "Expand" } else { "Collapse" }.into();
+                }
                 if text == "bit-perfect" && rect.y == 5 {
                     rect.x = rect.x.saturating_sub(66);
                 }
@@ -4054,6 +4061,7 @@ impl App {
             revision: 0,
             cells: false,
             desktop: false,
+            docked: false,
             paths: true,
             eq_dirty: false,
             curve: None,

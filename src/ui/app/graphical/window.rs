@@ -64,6 +64,7 @@ impl App {
         }
         rack.close_motion.reduced = reduced_motion;
         rack.desktop = true;
+        rack.docked = dock;
         rack.skins = true;
         rack.attached();
         let mut host = Host {

@@ -527,16 +527,29 @@ impl Rack<'_> {
         font: u16,
         active: bool,
     ) {
-        if !self.skins {
+        let review_action = action.starts_with("import:");
+        let disabled = review_action
+            && self
+                .app
+                .import
+                .as_ref()
+                .is_none_or(|mode| mode.checked.is_empty());
+        if !self.skins && !review_action {
             classic::button(s, r, c, text, action, font, active);
             return;
         }
-        self.skin.button(s, r, action, active);
-        let ink = self.skin.ink(action, active);
+        let ink = if disabled {
+            c.dim.clone()
+        } else if self.skins {
+            self.skin.button(s, r, action, active);
+            self.skin.ink(action, active)
+        } else {
+            c.ink.clone()
+        };
         let face = crate::embed::skin::button_rect(r);
         // The atlas contains IMPORT but no REJECT. Use the same type and
         // baseline for both review actions.
-        if action.starts_with("import:") || !self.skin.button_label(s, face, text, &ink) {
+        if review_action || !self.skin.button_label(s, face, text, &ink) {
             // Keep room for the presenting terminal's wider monospace font.
             let width = (text.chars().count() as u16 * 8 + 10).min(face.width);
             classic::label(
@@ -553,10 +566,12 @@ impl Rack<'_> {
                 true,
             );
         }
-        s.hits.push(HitRegion {
-            rect: r,
-            action: action.into(),
-        });
+        if !disabled {
+            s.hits.push(HitRegion {
+                rect: r,
+                action: action.into(),
+            });
+        }
     }
     // All rack headers share one trailing edge, including folded modules.
     fn header_controls(&self, s: &mut Surface, c: &Colors, settings: &str, close: &str) {
@@ -1972,31 +1987,30 @@ impl Rack<'_> {
                         .and_then(|i| self.app.queue.items.get(i))
                         .and_then(|item| App::import_album(mode, item))
                         .is_some_and(|album| mode.checked.contains(&album.source_rel));
-                    let box_rect = R::new(r.x + 5, r.y + 4, 14, 14);
-                    s.fill(box_rect, &c.inset, 2);
-                    s.nodes.push(Primitive::Border {
-                        rect: box_rect,
-                        color: if checked {
-                            c.accent.clone()
-                        } else {
-                            c.dim.clone()
-                        },
-                        radius: 2,
-                    });
+                    // One-pixel square outline and tick on the rack grid.
+                    // Keep the full 24 × 22 pointer target below.
+                    let x = r.x + 6;
+                    let y = r.y + 5;
+                    s.fill(
+                        R::new(x, y, 12, 12),
+                        if checked { "#73e6ad" } else { "#64cbe8" },
+                        0,
+                    );
                     if checked {
                         for (dx, dy) in [
                             (2, 6),
                             (3, 7),
                             (4, 8),
-                            (5, 9),
-                            (6, 8),
-                            (7, 7),
-                            (8, 6),
-                            (9, 5),
-                            (10, 4),
+                            (5, 7),
+                            (6, 6),
+                            (7, 5),
+                            (8, 4),
+                            (9, 3),
                         ] {
-                            s.fill(R::new(box_rect.x + dx, box_rect.y + dy, 2, 2), &c.accent, 0);
+                            s.fill(R::new(x + dx, y + dy, 1, 1), "#10291f", 0);
                         }
+                    } else {
+                        s.fill(R::new(x + 1, y + 1, 10, 10), &c.inset, 0);
                     }
                     24
                 } else {
@@ -7585,10 +7599,16 @@ impl App {
                 assert_eq!(rack.app.over.playlist_add.as_ref().unwrap().cursor, 2);
                 click(&mut rack, "popup:row:0"); // cancel duplicate decision
                 rack.scene(viewport);
-                press_button(&mut rack, "import:selected", 0);
-                assert!(rack.app.over.playlist_add.is_none());
+                let check_actions = |rack: &Rack<'_>, enabled: bool| {
+                    let surface = rack.surface.as_ref().unwrap();
+                    for action in ["import:selected", "import:reject"] {
+                        assert_eq!(surface.hits.iter().any(|hit| hit.action == action), enabled);
+                    }
+                };
+                check_actions(&rack, false);
                 press_button(&mut rack, "playlist:check:0", 0);
                 rack.scene(viewport);
+                check_actions(&rack, true);
                 assert_eq!(rack.app.import.as_ref().unwrap().checked.len(), 1);
                 press_button(&mut rack, "import:selected", 0);
                 rack.scene(viewport);
@@ -7626,6 +7646,8 @@ impl App {
                     modifiers: 0,
                 });
                 assert!(rack.app.import.as_ref().unwrap().checked.is_empty());
+                rack.scene(viewport);
+                check_actions(&rack, false);
             }
         }
         rack.app.over.playlist_add = None;
@@ -7748,7 +7770,7 @@ impl App {
             assert!(surface.nodes.iter().any(|node| matches!(node, Primitive::Text { text, .. } if text.contains("30 albums · 30 tracks"))));
             assert_eq!(review.app.queue.rows.len(), 30);
             assert!(surface.hits.iter().any(|h| h.action == "playlist:1"));
-            assert!(surface.hits.iter().any(|h| h.action == "import:selected"));
+            assert!(!surface.hits.iter().any(|h| h.action.starts_with("import:")));
             press_button(&mut review, "playlist:check:0", 0);
             review.app.move_cursor(1);
             assert_eq!(review.app.queue.cursor, 1);

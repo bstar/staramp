@@ -20,8 +20,11 @@ pixels for LEDs, bars, peaks, dots and waveforms. A Wayland comparison at
 ### Import selection
 
 Album checkboxes and Space share folder-based selection across folded and
-expanded records. The footer uses the same typeface and baseline for both
-actions. A confirmation shows the selected folders with separate Cancel and
+expanded records. The 12 × 12 square uses a one-pixel cyan outline when
+empty and a one-pixel dark tick on mint green when checked. The hit area
+remains 24 × 22. The footer uses the same typeface and baseline for both
+actions. With no albums checked, both labels are dimmed and have no pointer
+targets. A confirmation shows the selected folders with separate Cancel and
 Import or Reject controls. The render harness exercises both densities,
 empty selection, keyboard and pointer toggles, and multi-album cancellation.
 

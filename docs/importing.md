@@ -66,7 +66,8 @@ Choosing the inbox stages music for review. No files move until you confirm.
 
 Click the checkbox to the left of an album or press **Space** on an album or
 one of its tracks. The footer shows how many albums are checked. **IMPORT**
-and **REJECT** apply only to those albums, even if the cursor moves elsewhere.
+and **REJECT** are dimmed and disabled until you check at least one album.
+They apply only to checked albums, even if the cursor moves elsewhere.
 The confirmation lists the staging folders and starts on **Cancel**. Use
 the mouse wheel or Page Up and Page Down to review long lists. Escape keeps
 your checks and closes the dialog.

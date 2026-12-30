@@ -534,7 +534,9 @@ impl Rack<'_> {
         self.skin.button(s, r, action, active);
         let ink = self.skin.ink(action, active);
         let face = crate::embed::skin::button_rect(r);
-        if !self.skin.button_label(s, face, text, &ink) {
+        // The atlas contains IMPORT but no REJECT. Use the same type and
+        // baseline for both review actions.
+        if action.starts_with("import:") || !self.skin.button_label(s, face, text, &ink) {
             // Keep room for the presenting terminal's wider monospace font.
             let width = (text.chars().count() as u16 * 8 + 10).min(face.width);
             classic::label(
@@ -1844,8 +1846,8 @@ impl Rack<'_> {
             .filter_map(|i| i.duration_secs)
             .map(|seconds| seconds.max(0))
             .sum::<i64>();
-        let summary = if review.is_some() {
-            "Click to show tracks · Right-click for album actions".into()
+        let summary = if let Some(mode) = review {
+            format!("{} checked · Space to toggle", mode.checked.len())
         } else if self.app.filter_query().trim().is_empty() {
             format!(
                 "{} tracks · {}:{:02}",
@@ -1964,7 +1966,43 @@ impl Rack<'_> {
                 // Leave room for the presenting terminal's wider mono font.
                 let count_w = count.width() as u16 * 8 + 12;
                 let count_x = r.x + r.width - count_w - 6;
-                let title_x = r.x + 32;
+                let check_width = if let Some(mode) = review {
+                    let checked = rows
+                        .track_for_section(index)
+                        .and_then(|i| self.app.queue.items.get(i))
+                        .and_then(|item| App::import_album(mode, item))
+                        .is_some_and(|album| mode.checked.contains(&album.source_rel));
+                    let box_rect = R::new(r.x + 5, r.y + 4, 14, 14);
+                    s.fill(box_rect, &c.inset, 2);
+                    s.nodes.push(Primitive::Border {
+                        rect: box_rect,
+                        color: if checked {
+                            c.accent.clone()
+                        } else {
+                            c.dim.clone()
+                        },
+                        radius: 2,
+                    });
+                    if checked {
+                        for (dx, dy) in [
+                            (2, 6),
+                            (3, 7),
+                            (4, 8),
+                            (5, 9),
+                            (6, 8),
+                            (7, 7),
+                            (8, 6),
+                            (9, 5),
+                            (10, 4),
+                        ] {
+                            s.fill(R::new(box_rect.x + dx, box_rect.y + dy, 2, 2), &c.accent, 0);
+                        }
+                    }
+                    24
+                } else {
+                    0
+                };
+                let title_x = r.x + check_width + 32;
                 let title_w = count_x.saturating_sub(title_x + 24);
                 let title_node = s.nodes.len() as u16;
                 classic::label(
@@ -1992,8 +2030,8 @@ impl Rack<'_> {
                 );
                 // Pixel geometry keeps both signs centered on the same axis;
                 // font bearings made the minus sit above the section's seam.
-                let fold_hit = R::new(r.x + 7, r.y + 2, 18, 18);
-                let fold = R::new(r.x + 9, r.y + 4, 14, 14);
+                let fold_hit = R::new(r.x + check_width + 7, r.y + 2, 18, 18);
+                let fold = R::new(r.x + check_width + 9, r.y + 4, 14, 14);
                 if hovered {
                     s.fill(fold, &c.title, 0);
                     s.nodes.push(Primitive::Border {
@@ -2135,6 +2173,12 @@ impl Rack<'_> {
                 );
             }
             s.hits.push(HitRegion { rect: r, action });
+            if review.is_some() && matches!(row, playlist::Row::Section { .. }) {
+                s.hits.push(HitRegion {
+                    rect: R::new(r.x, r.y, 24, row_h),
+                    action: format!("playlist:check:{index}"),
+                });
+            }
         }
         if rows.is_empty() && !self.app.queue.items.is_empty() {
             classic::label(
@@ -2373,13 +2417,7 @@ impl Rack<'_> {
                 self.playlist_scrolled = None;
             }
             "import:selected" | "import:reject" => {
-                if let Some(source) = a.queue.items.get(a.queue.cursor).cloned() {
-                    a.open_import_album_menu(source, a.queue.cursor);
-                    if let Some(state) = &mut a.over.playlist_add {
-                        state.cursor = usize::from(name == "import:reject");
-                        a.take_playlist_add();
-                    }
-                }
+                a.confirm_checked_albums(name == "import:reject");
             }
             "help" => a.handle(Action::Help),
             "theme-next" => {
@@ -2454,6 +2492,14 @@ impl Rack<'_> {
                     if again {
                         a.play_activity(i);
                     }
+                }
+                if let Some(i) = name
+                    .strip_prefix("playlist:check:")
+                    .and_then(|n| n.parse().ok())
+                    .and_then(|row| a.queue.rows.track_for_section(row))
+                {
+                    a.toggle_import_check(i);
+                    return;
                 }
                 if let Some(i) = name
                     .strip_prefix("playlist:")
@@ -3481,7 +3527,41 @@ impl Controller for Rack<'_> {
                             return;
                         }
                     }
+                    if let Some(state) = self
+                        .app
+                        .over
+                        .playlist_add
+                        .as_mut()
+                        .filter(|s| matches!(s.step, PlaylistAddStep::ConfirmAlbums(_)))
+                    {
+                        match code {
+                            KeyCode::PageUp => {
+                                state.scroll = state.scroll.saturating_sub(1);
+                                return;
+                            }
+                            KeyCode::PageDown => {
+                                state.scroll = state.scroll.saturating_add(1);
+                                return;
+                            }
+                            KeyCode::Left | KeyCode::Right | KeyCode::Tab => {
+                                state.cursor = 1 - state.cursor;
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
                     if self.resume_key(code, modifiers) {
+                        return;
+                    }
+                    if code == KeyCode::Char(' ')
+                        && modifiers.is_empty()
+                        && self.app.import.is_some()
+                        && self.app.panels.focus == Focus::Playlist
+                        && !self.app.overlay_open()
+                        && !self.overlay
+                        && !self.folded.contains("playlist")
+                    {
+                        self.app.toggle_import_check(self.app.queue.cursor);
                         return;
                     }
                     if self.player_control_key(code, modifiers) {
@@ -3691,9 +3771,11 @@ impl Controller for Rack<'_> {
                                     .as_ref()
                                     .and_then(|s| s.hit(px as u16, py as u16))
                                     .is_some_and(|hit| {
-                                        hit.action
-                                            .strip_prefix("playlist:")
-                                            .is_some_and(|row| row.parse::<usize>().is_ok())
+                                        hit.action.starts_with("playlist:check:")
+                                            || hit
+                                                .action
+                                                .strip_prefix("playlist:")
+                                                .is_some_and(|row| row.parse::<usize>().is_ok())
                                             || matches!(
                                                 hit.action.as_str(),
                                                 "previous"
@@ -7504,6 +7586,17 @@ impl App {
                 click(&mut rack, "popup:row:0"); // cancel duplicate decision
                 rack.scene(viewport);
                 press_button(&mut rack, "import:selected", 0);
+                assert!(rack.app.over.playlist_add.is_none());
+                press_button(&mut rack, "playlist:check:0", 0);
+                rack.scene(viewport);
+                assert_eq!(rack.app.import.as_ref().unwrap().checked.len(), 1);
+                press_button(&mut rack, "import:selected", 0);
+                rack.scene(viewport);
+                assert!(matches!(
+                    rack.app.over.playlist_add.as_ref().unwrap().step,
+                    PlaylistAddStep::ConfirmAlbums(_)
+                ));
+                press_button(&mut rack, "popup:row:1", 0);
                 rack.scene(viewport);
                 click(&mut rack, "popup:row:1"); // type directory
                 rack.scene(viewport);
@@ -7527,6 +7620,12 @@ impl App {
                 assert_eq!(rack.app.over.playlist_add.as_ref().unwrap().cursor, 1);
                 click(&mut rack, "popup:row:0"); // cancel, never move fixture music
                 assert!(rack.app.import.as_ref().unwrap().pending.is_none());
+                rack.scene(viewport);
+                rack.input(Input::Key {
+                    code: "char: ".into(),
+                    modifiers: 0,
+                });
+                assert!(rack.app.import.as_ref().unwrap().checked.is_empty());
             }
         }
         rack.app.over.playlist_add = None;
@@ -7538,21 +7637,21 @@ impl App {
             generation: 0,
         };
         rack.scene(viewport);
-        rack.app.panels.focus = Focus::Player;
-        press_button(&mut rack, "import:selected", 0);
-        assert!(matches!(
-            rack.app.over.playlist_add.as_ref().unwrap().step,
-            PlaylistAddStep::ImportArtist(_)
-        ));
-        rack.app.over.playlist_add = None;
-        rack.scene(viewport);
-        rack.app.panels.focus = Focus::Player;
-        press_button(&mut rack, "import:reject", 0);
-        assert!(matches!(
-            rack.app.over.playlist_add.as_ref().unwrap().step,
-            PlaylistAddStep::ImportReject
-        ));
-        rack.app.over.playlist_add = None;
+        press_button(&mut rack, "playlist:check:0", 0);
+        for (action, reject) in [("import:selected", false), ("import:reject", true)] {
+            rack.scene(viewport);
+            rack.app.panels.focus = Focus::Player;
+            press_button(&mut rack, action, 0);
+            let state = rack.app.over.playlist_add.as_ref().unwrap();
+            assert_eq!(state.cursor, 0);
+            assert!(
+                matches!(&state.step,PlaylistAddStep::ConfirmAlbums(batch) if batch.reject==reject && batch.folders.len()==1)
+            );
+            rack.scene(viewport);
+            press_button(&mut rack, "popup:row:0", 0);
+            assert!(rack.app.import.as_ref().unwrap().pending.is_none());
+        }
+        rack.app.import.as_mut().unwrap().checked.clear();
         // Import activity remains visible without the playlist, after the
         // transient status message expires. This exercises the production scene.
         {
@@ -7650,8 +7749,30 @@ impl App {
             assert_eq!(review.app.queue.rows.len(), 30);
             assert!(surface.hits.iter().any(|h| h.action == "playlist:1"));
             assert!(surface.hits.iter().any(|h| h.action == "import:selected"));
+            press_button(&mut review, "playlist:check:0", 0);
             review.app.move_cursor(1);
             assert_eq!(review.app.queue.cursor, 1);
+            review.input(Input::Key {
+                code: "char: ".into(),
+                modifiers: 0,
+            });
+            review.app.move_cursor(1);
+            review.scene(v);
+            assert_eq!(review.app.queue.rows.len(), 30);
+            press_button(&mut review, "import:reject", 0);
+            let Some(PlaylistAddStep::ConfirmAlbums(batch)) =
+                review.app.over.playlist_add.as_ref().map(|s| &s.step)
+            else {
+                panic!("expected batch confirmation")
+            };
+            assert_eq!(
+                batch.folders,
+                [albums[0].source_rel.clone(), albums[1].source_rel.clone()]
+            );
+            review.scene(v);
+            press_button(&mut review, "popup:close", 0);
+            assert!(review.app.import.as_ref().unwrap().pending.is_none());
+            review.scene(v);
             click(&mut review, "playlist:1");
             review.scene(v);
             assert_eq!(review.app.queue.rows.len(), 31);

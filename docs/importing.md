@@ -62,13 +62,19 @@ When no quarantine is configured, the first form uses the sibling directory
 The graphical reviewer shows the album and track totals above the inbox.
 With multiple albums it starts with one row per album, oldest first. Click an
 album to show its tracks. Use the arrow keys to move between albums or tracks.
-Choosing the inbox only stages music for review. Each album needs a separate
-decision before any files move.
+Choosing the inbox stages music for review. No files move until you confirm.
 
-In graphical mode, select an album and use the visible **IMPORT** or **REJECT**
-buttons at the bottom of the playlist. Right-clicking an album heading or track
-also opens its album actions, even when another pane has focus. Album headings
-remain usable when folded.
+Click the checkbox to the left of an album or press **Space** on an album or
+one of its tracks. The footer shows how many albums are checked. **IMPORT**
+and **REJECT** apply only to those albums, even if the cursor moves elsewhere.
+The confirmation lists the staging folders and starts on **Cancel**. Use
+the mouse wheel or Page Up and Page Down to review long lists. Escape keeps
+your checks and closes the dialog.
+
+After confirmation, import asks for each artist folder and any duplicate
+decisions in inbox order. Reject moves the checked folders to quarantine.
+The review stops on failure. Completed moves stay in place. Right-clicking
+a heading or track still opens actions for that album alone.
 
 The artist-directory form supports arrow keys, Home/End, Delete/Backspace,
 pasting and clicking to place the caret. Its **Use** and **Back** buttons let

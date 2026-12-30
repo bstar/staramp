@@ -315,6 +315,7 @@ enum PlaylistAddStep {
     },
     ImportConflict(PathBuf),
     ImportReject,
+    ConfirmAlbums(AlbumBatch),
     TimelineSource,
     TimelineYear {
         source: crate::library::timeline::DateSource,
@@ -371,7 +372,15 @@ impl ImportPanels {
     }
 }
 
+struct AlbumBatch {
+    reject: bool,
+    // Snapshot the confirmed folders. A rescan may reorder the inbox.
+    folders: std::collections::VecDeque<PathBuf>,
+}
+
 struct ImportMode {
+    checked: std::collections::HashSet<PathBuf>,
+    batch: Option<AlbumBatch>,
     staging: PathBuf,
     library: PathBuf,
     quarantine: PathBuf,
@@ -2285,8 +2294,79 @@ impl App {
     }
 
     /// Import mode acts on physical albums, never individual queue rows.
-    fn open_import_album_menu(&mut self, mut source: QueueItem, view_index: usize) {
+    fn toggle_import_check(&mut self, index: usize) {
+        let Some(mode) = &mut self.import else { return };
+        if mode.running.is_some() || mode.pending.is_some() {
+            return self.note("Finish the current album operation first".into());
+        }
+        let Some(folder) = self
+            .queue
+            .items
+            .get(index)
+            .and_then(|item| Self::import_album(mode, item))
+            .map(|album| album.source_rel.clone())
+        else {
+            return;
+        };
+        if !mode.checked.remove(&folder) {
+            mode.checked.insert(folder);
+        }
+        self.panels.focus = Focus::Playlist;
+        self.set_cursor(index);
+    }
+
+    fn confirm_checked_albums(&mut self, reject: bool) {
         let Some(mode) = &self.import else { return };
+        if mode.running.is_some() || mode.pending.is_some() {
+            return self.note("Finish the current album operation first".into());
+        }
+        let mut albums = mode
+            .albums
+            .iter()
+            .filter(|a| mode.checked.contains(&a.source_rel))
+            .peekable();
+        let Some(source) = albums.peek().and_then(|a| a.tracks.first()).cloned() else {
+            return self.note("Check an album first with Space or the checkbox".into());
+        };
+        let folders = albums.map(|a| a.source_rel.clone()).collect();
+        self.over.playlist_add = Some(PlaylistAddState {
+            source,
+            view_index: self.queue.cursor,
+            step: PlaylistAddStep::ConfirmAlbums(AlbumBatch { reject, folders }),
+            cursor: 0,
+            scroll: 0,
+        });
+    }
+
+    fn next_checked_album(&mut self, mut batch: AlbumBatch) {
+        let Some(folder) = batch.folders.pop_front() else {
+            return;
+        };
+        let Some(mode) = &mut self.import else { return };
+        let Some(album) = mode.albums.iter().find(|album| album.source_rel == folder) else {
+            return self.note(format!("Stopped: {} is no longer staged", folder.display()));
+        };
+        let Some(mut source) = album.tracks.first().cloned() else {
+            return;
+        };
+        source.title = Some(format!("{} — {}", album.artist, album.title));
+        let reject = batch.reject;
+        mode.batch = Some(batch);
+        if reject {
+            self.apply_reject_album(source);
+        } else {
+            self.choose_import_artist(PlaylistAddState {
+                source,
+                view_index: self.queue.cursor,
+                step: PlaylistAddStep::ImportAlbum,
+                cursor: 0,
+                scroll: 0,
+            });
+        }
+    }
+
+    fn open_import_album_menu(&mut self, mut source: QueueItem, view_index: usize) {
+        let Some(mode) = &mut self.import else { return };
         if mode.pending.is_some() || mode.running.is_some() {
             return self.note("finish the current album operation first".into());
         }
@@ -2294,6 +2374,8 @@ impl App {
             return self.note("that staging album is no longer present".into());
         };
         source.title = Some(format!("{} — {}", album.artist, album.title));
+        // A context action is always independent of any cancelled batch.
+        mode.batch = None;
         self.panels.focus = Focus::Playlist;
         self.set_cursor(view_index);
         self.over.settings = None;
@@ -3808,6 +3890,8 @@ impl App {
             );
         }
         self.import = Some(ImportMode {
+            checked: Default::default(),
+            batch: None,
             staging,
             library,
             quarantine,
@@ -4871,6 +4955,7 @@ impl App {
         match &state.step {
             PlaylistAddStep::Menu => 6,
             PlaylistAddStep::Activity => activity_play::MENU.len(),
+            PlaylistAddStep::ConfirmAlbums(_) => 2,
             PlaylistAddStep::ImportAlbum => 2,
             PlaylistAddStep::ImportArtist(candidates) => {
                 let artist = state
@@ -4942,6 +5027,11 @@ impl App {
             return;
         };
         match state.step {
+            PlaylistAddStep::ConfirmAlbums(batch) => {
+                if state.cursor == 1 {
+                    self.next_checked_album(batch);
+                }
+            }
             PlaylistAddStep::ImportAlbum => match state.cursor {
                 0 => self.choose_import_artist(state),
                 1 => {
@@ -5413,6 +5503,7 @@ impl App {
             let _ = job.thread.join();
         }
         let mut refresh_error = None;
+        let continue_batch = matches!(refreshed, Some(Ok(_)));
         if let Some(refreshed) = refreshed {
             let albums = match refreshed {
                 Ok(albums) => albums,
@@ -5467,6 +5558,10 @@ impl App {
                 .status
                 .as_ref()
                 .map(|(text, _)| (text.clone(), Instant::now()));
+        }
+        let batch = self.import.as_mut().and_then(|mode| mode.batch.take());
+        if let Some(batch) = batch.filter(|_| continue_batch) {
+            self.next_checked_album(batch);
         }
     }
 
@@ -5570,7 +5665,10 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         drop(queue);
-        self.import.as_mut().unwrap().albums = albums;
+        let mode = self.import.as_mut().unwrap();
+        mode.checked
+            .retain(|folder| albums.iter().any(|a| &a.source_rel == folder));
+        mode.albums = albums;
         self.prepare_playlist_rows();
         self.queue.cursor = selected
             .and_then(|uri| self.queue.items.iter().position(|t| t.uri == uri))
@@ -8157,6 +8255,31 @@ impl App {
             .clone()
             .unwrap_or_else(|| state.source.uri.to_string());
         match &state.step {
+            PlaylistAddStep::ConfirmAlbums(batch) => {
+                let count = batch.folders.len();
+                let noun = if count == 1 { "album" } else { "albums" };
+                let (heading, title, confirm) = if batch.reject {
+                    (
+                        "CONFIRM REJECT",
+                        format!("Move {count} checked {noun} to quarantine?"),
+                        "Reject",
+                    )
+                } else {
+                    (
+                        "CONFIRM IMPORT",
+                        format!("Import {count} checked {noun}? Choose each artist folder next."),
+                        "Import",
+                    )
+                };
+                (
+                    heading,
+                    title,
+                    vec![
+                        settings::Row::action("Cancel"),
+                        settings::Row::action(confirm),
+                    ],
+                )
+            }
             PlaylistAddStep::ImportAlbum => (
                 "IMPORT ALBUM",
                 track,

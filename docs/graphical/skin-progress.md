@@ -9,6 +9,14 @@ hashes. Design selection is separate from acceptance of the application.
 
 ## Production implementation
 
+### Import selection
+
+Album checkboxes and Space share folder-based selection across folded and
+expanded records. The footer uses the same typeface and baseline for both
+actions. A confirmation shows the selected folders with separate Cancel and
+Import or Reject controls. The render harness exercises both densities,
+empty selection, keyboard and pointer toggles, and multi-album cancellation.
+
 ### Native window preview · December 20
 
 Run `nix develop -c cargo run --features native-window -- native` on Linux.

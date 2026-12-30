@@ -116,6 +116,7 @@ impl Clock {
 
 #[derive(PartialEq)]
 struct Snapshot {
+    checked_albums: usize,
     queue: u64,
     track: u64,
     current: Option<usize>,
@@ -145,6 +146,7 @@ impl Rack<'_> {
             (q.revision(), q.current_index())
         };
         Snapshot {
+            checked_albums: a.import.as_ref().map_or(0, |mode| mode.checked.len()),
             queue,
             track: st.track_revision.load(Relaxed),
             current,

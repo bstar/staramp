@@ -381,6 +381,122 @@ impl Rack<'_> {
         true
     }
 
+    fn album_confirmation(&mut self, s: &mut Surface, c: &Colors) -> bool {
+        let Some(state) = &mut self.app.over.playlist_add else {
+            return false;
+        };
+        let PlaylistAddStep::ConfirmAlbums(batch) = &state.step else {
+            return false;
+        };
+        let (heading, title, actions) = App::playlist_add_rows(state);
+        let width = 620.min(s.width - 32);
+        let columns = usize::from(width - 48) / ADVANCE;
+        let title = wrap(&title, columns);
+        let lines: Vec<_> = batch
+            .folders
+            .iter()
+            .flat_map(|path| wrap(&format!("• {}", path.display()), columns))
+            .collect();
+        let top = 54 + LINE * title.len() as u16;
+        let shown = lines
+            .len()
+            .min(usize::from(s.height.saturating_sub(top + 114) / LINE).clamp(1, 12));
+        let height = top + shown as u16 * LINE + 88;
+        let x = (s.width - width) / 2;
+        let y = s.height.saturating_sub(height) / 2;
+        let scroll = state.scroll.min(lines.len() - shown);
+        state.scroll = scroll;
+        let cursor = state.cursor;
+        self.overlay = true;
+        self.app.bars.begin_frame();
+        s.hits.clear();
+        s.hits.push(HitRegion {
+            rect: R::new(0, 0, s.width, s.height),
+            action: "popup:dismiss".into(),
+        });
+        let frame = R::new(x, y, width, height);
+        self.modal_frame(s, frame, c, true);
+        s.hits.push(HitRegion {
+            rect: frame,
+            action: "popup:body".into(),
+        });
+        classic::label(
+            s,
+            R::new(x + 20, y + 10, width - 70, 26),
+            heading,
+            &c.accent,
+            FONT,
+            true,
+        );
+        self.close_button(s, R::new(x + width - 44, y + 9, 30, 28), c, "popup:close");
+        for (i, line) in title.iter().enumerate() {
+            classic::label(
+                s,
+                R::new(x + 20, y + 42 + i as u16 * LINE, width - 40, LINE),
+                line,
+                &c.ink,
+                FONT,
+                false,
+            );
+        }
+        let bottom = y + height;
+        s.fill(
+            R::new(x + 16, y + top - 4, width - 32, shown as u16 * LINE + 8),
+            &c.inset,
+            3,
+        );
+        for (i, line) in lines.iter().skip(scroll).take(shown).enumerate() {
+            classic::label(
+                s,
+                R::new(x + 24, y + top + i as u16 * LINE, width - 48, LINE),
+                line,
+                &c.ink,
+                FONT,
+                false,
+            );
+        }
+        let hint = if shown < lines.len() {
+            format!(
+                "{}–{} / {} · Scroll or PgUp/PgDn · Esc cancel",
+                scroll + 1,
+                scroll + shown,
+                lines.len()
+            )
+        } else {
+            "↑↓ choose · Enter confirm · Esc cancel".into()
+        };
+        classic::label(
+            s,
+            R::new(x + 20, bottom - 78, width - 40, 22),
+            hint,
+            &c.dim,
+            11,
+            false,
+        );
+        for (i, row) in actions.iter().enumerate() {
+            let rect = R::new(
+                if i == 0 { x + 20 } else { x + width - 130 },
+                bottom - 46,
+                110,
+                30,
+            );
+            s.fill(rect, if cursor == i { &c.raised } else { &c.inset }, 3);
+            classic::label(
+                s,
+                R::new(rect.x + 31, rect.y, 64, 30),
+                &row.label,
+                if cursor == i { &c.accent } else { &c.ink },
+                FONT,
+                true,
+            );
+            s.hits.push(HitRegion {
+                rect,
+                action: format!("popup:row:{i}"),
+            });
+        }
+        true
+    }
+
     fn import_artist_popup(&mut self, s: &mut Surface, c: &Colors) -> bool {
         if !self
             .app
@@ -687,7 +803,10 @@ impl Rack<'_> {
         {
             return false;
         }
-        if self.import_artist_popup(s, c) || self.track_context_popup(s, c) {
+        if self.album_confirmation(s, c)
+            || self.import_artist_popup(s, c)
+            || self.track_context_popup(s, c)
+        {
             return true;
         }
         let (heading, title, rows, cursor, mut scroll) =
@@ -893,7 +1012,15 @@ impl Rack<'_> {
             }
         } else if action == "scroll_up" || action == "scroll_down" {
             let delta = if action == "scroll_up" { -1 } else { 1 };
-            if self.app.over.playlist_add.is_some() {
+            if let Some(state) = self
+                .app
+                .over
+                .playlist_add
+                .as_mut()
+                .filter(|s| matches!(s.step, PlaylistAddStep::ConfirmAlbums(_)))
+            {
+                state.scroll = state.scroll.saturating_add_signed(delta as isize);
+            } else if self.app.over.playlist_add.is_some() {
                 self.app.move_playlist_add(delta);
             } else {
                 self.app.move_settings(delta);

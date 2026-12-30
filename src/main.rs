@@ -1315,7 +1315,7 @@ fn audition_import_album(
 ) -> Result<()> {
     let graphics = ui::graphics::probe_if_tty(ui::graphics::Mode::parse(&cfg.ui.graphics));
     let buttons = ui::graphics::Buttons::parse(&cfg.ui.buttons);
-    let mut app = ui::app::App::new(staging.to_path_buf(), album.tracks.clone(), cfg)?;
+    let mut app = ui::app::App::new_import(staging.to_path_buf(), album.tracks.clone(), cfg)?;
     app.set_graphics(graphics);
     app.set_buttons_mode(buttons);
     app.set_source_playlist(None);

@@ -31,15 +31,19 @@ struct Expected {
     outcome: String,
 }
 
-#[test]
-#[ignore = "run starlisten/ci/eligibility with the shared v1 fixture and isolated credentials"]
-fn shared_playback_traces() {
+fn require_isolation() {
     // The worker also handles now playing and delivery. Never run it with
     // the listener's provider credentials, even if invoked by hand.
     assert_eq!(
         crate::paths::base_dir().unwrap(),
         std::path::Path::new("/dev/null")
     );
+}
+
+#[test]
+#[ignore = "run starlisten/ci/eligibility with the shared v1 fixture and isolated credentials"]
+fn shared_playback_traces() {
+    require_isolation();
     let path = std::env::var_os("STARLISTEN_ELIGIBILITY").unwrap();
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(!cases.is_empty());
@@ -64,6 +68,70 @@ fn shared_playback_traces() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "run starlisten/ci/eligibility with isolated credentials"]
+fn only_the_owner_can_drain_pending_or_queue_a_listen() {
+    require_isolation();
+    let mut item = QueueItem::new(TrackUri::parse("fixture.flac"));
+    item.artist = Some("Artist".into());
+    item.title = Some("Track".into());
+    let replay = |store, messages: Vec<Message>| {
+        let (tx, rx) = unbounded();
+        for message in messages {
+            tx.send(message).unwrap();
+        }
+        drop(tx);
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        run(rx, store, [true; 2], snapshot.clone());
+        Arc::into_inner(snapshot)
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .recent
+    };
+    let start = Instant::now();
+    let observe = |owner, elapsed| Message::Observe {
+        owner,
+        revision: 1,
+        state: PlayState::Playing,
+        item: Some(Box::new(item.clone())),
+        position: elapsed as f64,
+        duration: 180.0,
+        at: start + Duration::from_secs(elapsed),
+    };
+
+    // Pending rows from another window would become blocked on any delivery
+    // attempt because this test has no credentials. Include startup before
+    // the first observation, and a retry while mirroring.
+    for owner in [false, true] {
+        let store = memory_store();
+        let id = store.start(&item, Some(180_000), 1).unwrap();
+        for provider in Provider::ALL {
+            store.queue(id, provider).unwrap();
+        }
+        let rows = replay(
+            store,
+            vec![
+                Message::Enabled(Provider::Lastfm, true),
+                observe(false, 0),
+                Message::Retry,
+                observe(false, 90),
+                observe(owner, 91),
+            ],
+        );
+        assert_eq!(rows.len(), 1 + usize::from(owner));
+        let old = rows.last().unwrap();
+        assert_eq!(old.deliveries, 2);
+        assert_eq!(old.errors, if owner { 2 } else { 0 });
+    }
+
+    // Losing ownership right at the threshold closes local history only.
+    let rows = replay(memory_store(), vec![observe(true, 0), observe(false, 90)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].listened_ms, 90_000);
+    assert_eq!(rows[0].deliveries, 0);
 }
 
 fn replay(case: &Case, final_state: PlayState) -> Vec<Recent> {

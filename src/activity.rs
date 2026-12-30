@@ -607,6 +607,7 @@ pub struct Handle {
     snapshot: Arc<Mutex<Snapshot>>,
     worker: Option<JoinHandle<()>>,
     last_sent: Instant,
+    last_owner: bool,
     last_revision: u64,
     last_state: PlayState,
 }
@@ -620,6 +621,7 @@ impl Handle {
             snapshot: Arc::new(Mutex::new(Snapshot::default())),
             worker: None,
             last_sent: Instant::now(),
+            last_owner: false,
             last_revision: u64::MAX,
             last_state: PlayState::Stopped,
         }
@@ -639,6 +641,7 @@ impl Handle {
             snapshot,
             worker: Some(worker),
             last_sent: Instant::now(),
+            last_owner: false,
             last_revision: u64::MAX,
             last_state: PlayState::Stopped,
         })
@@ -654,13 +657,15 @@ impl Handle {
         duration: f64,
     ) {
         let now = Instant::now();
-        if revision == self.last_revision
+        if owner == self.last_owner
+            && revision == self.last_revision
             && state == self.last_state
             && now.duration_since(self.last_sent) < Duration::from_millis(250)
         {
             return;
         }
         self.last_sent = now;
+        self.last_owner = owner;
         self.last_revision = revision;
         self.last_state = state;
         let _ = self.tx.send(Message::Observe {
@@ -741,6 +746,9 @@ fn suppresses_start(suppressed: &mut Option<u64>, revision: u64, state: PlayStat
 }
 
 fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mutex<Snapshot>>) {
+    // The worker starts before the window knows whether it is a mirror.
+    // Even old, pending rows belong to the elected playback owner.
+    let mut owns_playback = false;
     let mut active: Option<Active> = None;
     let mut suppressed_revision: Option<u64> = None;
     let mut stop = false;
@@ -756,8 +764,9 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mut
                 at,
             }) => {
                 accrue(active.as_mut(), at);
+                owns_playback = owner;
                 if !owner {
-                    finish_active(&store, &mut active, "interrupted", false, enabled);
+                    finish_active(&store, &mut active, "interrupted", false, [false; 2]);
                 } else {
                     let suppress_start =
                         suppresses_start(&mut suppressed_revision, revision, state);
@@ -837,6 +846,10 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mut
             }
         }
 
+        if !owns_playback {
+            publish(&store, enabled, &out);
+            continue;
+        }
         if let Ok(pending) = store.pending(enabled) {
             let creds = Credentials::load();
             for provider in Provider::ALL {
@@ -1457,6 +1470,15 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         Store { conn }
+    }
+
+    #[test]
+    fn import_auditions_have_no_activity_receiver() {
+        let mut handle = Handle::inactive();
+        let item = QueueItem::new(crate::playlist::uri::TrackUri::parse("audition.flac"));
+        handle.observe(true, 1, PlayState::Playing, Some(item), 90.0, 180.0);
+        assert!(handle.tx.send(Message::Retry).is_err());
+        assert!(handle.worker.is_none());
     }
 
     #[test]

@@ -55,7 +55,7 @@ from html import escape
 import math
 labels = [
     (text, 12, True, 17, 24) for text in
-    ['S T A R / A M P', 'PARAMETRIC EQUALIZER', 'ALBUM', 'ACTIVITY', 'PLAYLIST']
+    ['s t a r / A M P', 'PARAMETRIC EQUALIZER', 'ALBUM', 'ACTIVITY', 'PLAYLIST']
 ] + [
     (text, 14, True, 20, 29) for text in
     ['SHUFFLE', 'REP ALL', 'REP ONE', 'REP OFF', 'ON', 'OFF', 'IMPORT',

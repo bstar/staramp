@@ -510,7 +510,7 @@ pub(super) const GLYPHS: &[(u16, &str, &[u8])] = &[
 ];
 
 pub(super) const LABELS: &[(&str, u16, u16, u16)] = &[
-    ("S T A R / A M P", 0, 110, 24),
+    ("s t a r / A M P", 0, 110, 24),
     ("PARAMETRIC EQUALIZER", 32, 146, 24),
     ("ALBUM", 64, 38, 24),
     ("ACTIVITY", 96, 60, 24),

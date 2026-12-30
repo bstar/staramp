@@ -646,7 +646,7 @@ impl Rack<'_> {
     /// The frame and title strip a desktop's deck is set in; the Rack adds
     /// the strip's controls.
     fn deck_window(&self, w: u16, h: u16, c: &Colors) -> Surface {
-        let title = "S T A R / A M P";
+        let title = "s t a r / A M P";
         let mut s = Surface::new(w, h, native::hex(self.palette().bg));
         s.background = native::hex(self.palette().bg);
         self.frame(&mut s, R::new(0, 0, w, h), c, self.radius, false);

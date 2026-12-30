@@ -560,7 +560,7 @@ pub(super) fn player_surface(
         art.fixed_label(
             &mut s,
             R::new(18, 7, w - 36, 24),
-            "S T A R / A M P",
+            "s t a r / A M P",
             &header_ink,
             false,
         )
@@ -568,7 +568,7 @@ pub(super) fn player_surface(
         classic::label(
             &mut s,
             R::new(18, 7, w - 36, header),
-            "S T A R / A M P",
+            "s t a r / A M P",
             &c.ink,
             m.font.saturating_sub(1),
             true,

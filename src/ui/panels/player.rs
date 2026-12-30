@@ -443,9 +443,9 @@ impl<'a> Widget for PlayerView<'a> {
         // tight against its neighbours would make the seam read as a typo in
         // one word rather than the join between two.
         let title = if self.mirroring {
-            "S T A R / A M P \u{b7} mirror"
+            "s t a r / A M P \u{b7} mirror"
         } else {
-            "S T A R / A M P"
+            "s t a r / A M P"
         };
         // Only claim anything once audio is actually flowing. A
         // "bit-perfect" badge that is really just a default is worse than no

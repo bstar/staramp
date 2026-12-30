@@ -9,6 +9,12 @@ hashes. Design selection is separate from acceptance of the application.
 
 ## Production implementation
 
+### Player name
+
+The main module reads `s t a r / A M P` in the expanded and folded rack.
+The fixed label is bundled at 1× and 2×. The terminal player uses the same
+capitalization and letter spacing.
+
 ### Visualizer width
 
 The analyzer retains its left edge beside the clock. Each column uses its

@@ -1045,7 +1045,7 @@ fn draw(w: u16, h: u16, palette: &Palette, state: &PlayerRenderState, chrome: Ch
     let faceplate = h >= FACEPLATE_H;
     let mid = 19;
     if faceplate {
-        let end = engraved(s, 12, mid, "STAR/AMP", look.engraved, look.emboss, 15, 3.);
+        let end = engraved(s, 12, mid, "star/AMP", look.engraved, look.emboss, 15, 3.);
         let end = engraved(
             s,
             end + 13,

@@ -59,9 +59,11 @@ When no quarantine is configured, the first form uses the sibling directory
 
 ## Reviewing
 
-The command opens the normal player on a separately indexed, album-grouped
-view of the inbox, oldest first. Navigate, filter, fold, and play it as you
-would anything else.
+The graphical reviewer shows the album and track totals above the inbox.
+With multiple albums it starts with one row per album, oldest first. Click an
+album to show its tracks. Use the arrow keys to move between albums or tracks.
+Choosing the inbox only stages music for review. Each album needs a separate
+decision before any files move.
 
 In graphical mode, select an album and use the visible **IMPORT** or **REJECT**
 buttons at the bottom of the playlist. Right-clicking an album heading or track

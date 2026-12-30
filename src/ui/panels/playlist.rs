@@ -290,6 +290,33 @@ impl Rows {
         }
     }
 
+    /// In review a folded album is itself selectable. Use its first matching
+    /// track as the action target, even if the next album is expanded.
+    pub fn review_albums(&mut self, items: &[QueueItem]) {
+        let mut previous = None;
+        self.shown.clear();
+        for (i, section) in self.section_of.iter().copied().enumerate() {
+            if let Some(row) = section {
+                if previous != Some(row) {
+                    if let Row::Section { label, folded, .. } = &mut self.rows[row] {
+                        if let Some(artist) =
+                            items[i].album_artist.as_ref().or(items[i].artist.as_ref())
+                        {
+                            *label = format!("{artist} — {label}");
+                        }
+                        if *folded {
+                            self.shown.push(i);
+                        }
+                    }
+                    previous = Some(row);
+                }
+            }
+            if self.row_of[i].is_some() {
+                self.shown.push(i);
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -1196,6 +1223,24 @@ mod render_tests {
         // A cursor left inside the folded record comes back out.
         assert_eq!(rows.nearest_shown(1), Some(3));
         assert_eq!(rows.nearest_shown(4), Some(4), "one already on show stays");
+    }
+
+    #[test]
+    fn review_steps_between_folded_albums_and_expanded_tracks() {
+        let items = grouped_items();
+        let all = open(&items);
+        let mut folded = HashSet::from([fold_of(&all, 0), fold_of(&all, 1)]);
+        let mut rows = Rows::grouped(&items, &folded, None);
+        rows.review_albums(&items);
+        let second = rows.track_for_section(1).unwrap();
+        assert_eq!(rows.ends(), Some((0, second)));
+        assert_eq!(rows.step(0, 1), second);
+        assert_eq!(rows.step(second, -1), 0);
+        folded.remove(&fold_of(&all, 1));
+        let mut rows = Rows::grouped(&items, &folded, None);
+        rows.review_albums(&items);
+        assert_eq!(rows.nearest_shown(0), Some(0));
+        assert_eq!(rows.step(second, 1), second + 1);
     }
 
     #[test]

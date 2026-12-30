@@ -8782,6 +8782,9 @@ impl App {
                     "Playlist filter updated"
                 );
             }
+            if self.import.is_some() {
+                self.queue.rows.review_albums(&self.queue.items);
+            }
             self.queue.rows_from = from;
             // A cursor hidden by this window's filter or fold needs a visible
             // local row. This is a redraw adjustment, not a user selection:

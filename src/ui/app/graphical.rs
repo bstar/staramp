@@ -361,6 +361,29 @@ impl App {
                 crate::config::edit::Value::Bool(true),
             );
         }
+        if self.import.is_some() {
+            // Keep the inbox directly under the transport, even when the
+            // ordinary rack has enough panels to fill the whole window.
+            self.panels.eq = false;
+            self.panels.album = false;
+            self.panels.history = false;
+            self.panels.focus = Focus::Playlist;
+            self.prepare_playlist_rows();
+            let folds: std::collections::HashSet<_> = self
+                .queue
+                .rows
+                .rows()
+                .iter()
+                .filter_map(|row| match row {
+                    playlist::Row::Section { fold, .. } => Some(fold.clone()),
+                    _ => None,
+                })
+                .collect();
+            if folds.len() > 1 {
+                self.queue.folded = folds;
+                self.queue.fold_gen = self.queue.fold_gen.wrapping_add(1);
+            }
+        }
         self.frontend_attached = false;
         Ok(Rack {
             audio: Default::default(),
@@ -1693,8 +1716,25 @@ impl Rack<'_> {
         };
         let c = &playlist_colors;
         let silver = self.palette() == crate::embed::skin::SILVER_PALETTE;
-        let mut s = self.window(w, h, c, "PLAYLIST");
-        let heading = if self.app.filter_query().trim().is_empty() {
+        let review = self.app.import.as_ref();
+        let mut s = self.window(
+            w,
+            h,
+            c,
+            if review.is_some() {
+                "IMPORT"
+            } else {
+                "PLAYLIST"
+            },
+        );
+        let heading = if let Some(mode) = review {
+            let n = mode.albums.len();
+            format!(
+                "· {n} {} · {} tracks · oldest first",
+                if n == 1 { "album" } else { "albums" },
+                self.app.queue.items.len()
+            )
+        } else if self.app.filter_query().trim().is_empty() {
             format!("· {}", self.app.queue.name)
         } else {
             format!(
@@ -1703,10 +1743,11 @@ impl Rack<'_> {
                 self.app.filter_query().trim()
             )
         };
+        let heading_width = w.saturating_sub(if review.is_some() { 220 } else { 444 });
         classic::label(
             &mut s,
-            R::new(86, 8, w.saturating_sub(444), 24),
-            crate::ui::panels::player::truncate(&heading, usize::from(w.saturating_sub(444) / 8)),
+            R::new(86, 8, heading_width, 24),
+            crate::ui::panels::player::truncate(&heading, usize::from(heading_width / 8)),
             &crate::embed::skin::tone(&self.palette(), "#bbc6d5", true),
             12,
             false,
@@ -1716,20 +1757,22 @@ impl Rack<'_> {
         const HEADER_ADVANCE: u16 = 7;
         const HEADER_GAP: u16 = 24;
         let mut right = w.saturating_sub(110); // settings starts here
-        for (text, action) in [
-            ("gravity", "gravity"),
-            ("sorting", "sorting"),
-            ("jump", "playlist:jump"),
-        ] {
-            let width = text.len() as u16 * HEADER_ADVANCE;
-            let x = right.saturating_sub(width + HEADER_GAP);
-            let rect = R::new(x.saturating_sub(8), 3, width + 16, 32);
-            right = x;
-            classic::label(&mut s, R::new(x, 5, width + 8, 30), text, &c.dim, 11, false);
-            s.hits.push(HitRegion {
-                rect,
-                action: action.into(),
-            });
+        if review.is_none() {
+            for (text, action) in [
+                ("gravity", "gravity"),
+                ("sorting", "sorting"),
+                ("jump", "playlist:jump"),
+            ] {
+                let width = text.len() as u16 * HEADER_ADVANCE;
+                let x = right.saturating_sub(width + HEADER_GAP);
+                let rect = R::new(x.saturating_sub(8), 3, width + 16, 32);
+                right = x;
+                classic::label(&mut s, R::new(x, 5, width + 8, 30), text, &c.dim, 11, false);
+                s.hits.push(HitRegion {
+                    rect,
+                    action: action.into(),
+                });
+            }
         }
         let well_top = 42;
         let well_height = s.height - well_top - 44;
@@ -1740,41 +1783,41 @@ impl Rack<'_> {
             classic::label(
                 &mut s,
                 R::new(22, 54, w - 44, 30),
-                "No tracks · open a playlist or your library",
+                if review.is_some() {
+                    "No albums left to review"
+                } else {
+                    "No tracks · open a playlist or your library"
+                },
                 &c.dim,
                 font,
                 false,
             );
-            self.button(
-                &mut s,
-                R::new(22, 98, 140, 30),
-                c,
-                "PLAYLISTS",
-                "playlists",
-                font,
-                false,
-            );
-            self.button(
-                &mut s,
-                R::new(170, 98, 140, 30),
-                c,
-                "LIBRARY",
-                "library",
-                font,
-                false,
-            );
+            if review.is_none() {
+                self.button(
+                    &mut s,
+                    R::new(22, 98, 140, 30),
+                    c,
+                    "PLAYLISTS",
+                    "playlists",
+                    font,
+                    false,
+                );
+                self.button(
+                    &mut s,
+                    R::new(170, 98, 140, 30),
+                    c,
+                    "LIBRARY",
+                    "library",
+                    font,
+                    false,
+                );
+            }
         }
         let toolbar_y = s.height - 35;
-        let tools = if self.app.import.is_some() {
-            [
-                ("IMPORT", "import:selected"),
-                ("REJECT", "import:reject"),
-                ("SEL", "queue-tag"),
-                ("MISC", "settings:playlist"),
-                ("LIST", "playlists"),
-            ]
+        let tools: &[(&str, &str)] = if review.is_some() {
+            &[("IMPORT", "import:selected"), ("REJECT", "import:reject")]
         } else {
-            [
+            &[
                 ("ADD", "library"),
                 ("REM", "queue-remove"),
                 ("SEL", "queue-tag"),
@@ -1782,7 +1825,7 @@ impl Rack<'_> {
                 ("LIST", "playlists"),
             ]
         };
-        for (i, (title, action)) in tools.into_iter().enumerate() {
+        for (i, (title, action)) in tools.iter().enumerate() {
             self.button(
                 &mut s,
                 R::new(14 + i as u16 * 63, toolbar_y, 57, 29),
@@ -1801,7 +1844,9 @@ impl Rack<'_> {
             .filter_map(|i| i.duration_secs)
             .map(|seconds| seconds.max(0))
             .sum::<i64>();
-        let summary = if self.app.filter_query().trim().is_empty() {
+        let summary = if review.is_some() {
+            "Click to show tracks · Right-click for album actions".into()
+        } else if self.app.filter_query().trim().is_empty() {
             format!(
                 "{} tracks · {}:{:02}",
                 self.app.queue.items.len(),
@@ -1815,7 +1860,8 @@ impl Rack<'_> {
                 self.app.queue.items.len()
             )
         };
-        let width = (summary.chars().count() as u16 * 7).min(w - 350);
+        let width =
+            (summary.chars().count() as u16 * 7).min(w - if review.is_some() { 160 } else { 350 });
         let summary_y = s.height - 30;
         classic::label(
             &mut s,
@@ -1901,7 +1947,10 @@ impl Rack<'_> {
             {
                 // Same seam as ASCII: fold control, year/album label, an
                 // uninterrupted rule across the spare space, then track count.
-                if self.local_hover {
+                let selected = review.is_some() && index == selected_row;
+                if selected {
+                    s.fill(r, &selection_fill, 0);
+                } else if self.local_hover {
                     s.hover_fills.push(HoverFill {
                         node: s.nodes.len() as u16,
                         color: c.title.clone(),
@@ -1911,7 +1960,7 @@ impl Rack<'_> {
                     s.fill(r, &c.title, 0);
                 }
                 native::heading_depth(&mut s, r, if hovered { &c.title } else { &c.inset }, &c.ink);
-                let count = playlist::section_count(*tracks, *folded);
+                let count = playlist::section_count(*tracks, *folded && review.is_none());
                 // Leave room for the presenting terminal's wider mono font.
                 let count_w = count.width() as u16 * 8 + 12;
                 let count_x = r.x + r.width - count_w - 6;
@@ -7531,6 +7580,36 @@ impl App {
             q.set_view_cursor(25);
         }
         rack.app.import.as_mut().unwrap().albums = albums.clone();
+        // A normal desktop window must show the inbox without having
+        // to scroll past the player, EQ, cover and Activity panels.
+        {
+            let mut review = rack.app.rack()?;
+            review.desktop = true;
+            review.skins = true;
+            review.padding = 0;
+            let v = Viewport {
+                width: 836,
+                height: 980,
+                columns: 104,
+                rows: 61,
+                generation: 1,
+            };
+            review.app.queue.cursor = 0;
+            review.app.queue.scroll = 0;
+            review.scene(v);
+            let surface = review.surface.as_ref().unwrap();
+            assert!(surface.nodes.iter().any(|node| matches!(node, Primitive::Text { text, .. } if text.contains("30 albums · 30 tracks"))));
+            assert_eq!(review.app.queue.rows.len(), 30);
+            assert!(surface.hits.iter().any(|h| h.action == "playlist:1"));
+            assert!(surface.hits.iter().any(|h| h.action == "import:selected"));
+            review.app.move_cursor(1);
+            assert_eq!(review.app.queue.cursor, 1);
+            click(&mut review, "playlist:1");
+            review.scene(v);
+            assert_eq!(review.app.queue.rows.len(), 31);
+            review.app.queue.folded.clear();
+            review.app.queue.fold_gen = review.app.queue.fold_gen.wrapping_add(1);
+        }
         rack.app.prepare_playlist_rows();
         rack.app.queue.cursor = 20;
         rack.app.queue.scroll = rack.app.queue.rows.row_of_track(15).unwrap();

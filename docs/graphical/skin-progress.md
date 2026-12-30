@@ -1006,3 +1006,9 @@ Escape, Ctrl+Enter, an unconfigured staging root, concurrent player and review
 windows, and closing review. The dock and ordinary window resize checks passed
 on the release build. To include the picker in the test, pass
 `--starfold ~/.local/bin/starfold` to `scripts/test-native-dock.py`.
+
+Graphical import review now opens with the transport and inbox in view.
+A 30-album render regression checks the counts, list, selection, expansion
+and toolbar at 836×980. A private Wayland run with 93 staged albums verified
+the first and last pages and expansion of a seven-track album on the last
+page. No import or quarantine operations were performed.

@@ -13,8 +13,19 @@ hashes. Design selection is separate from acceptance of the application.
 
 Run `nix develop -c cargo run --features native-window -- native` on Linux.
 The window attaches to the local playback owner or creates one through the
-existing startup path. The original launch modes remain available. Click a
-module’s × button or title, or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
+existing startup path. The original launch modes remain available. Use × on EQ,
+Album, Activity or Playlist to hide the entire panel. Click **panels** beside
+**settings** in the player header to show it again. The player × exits the
+window. Visibility is saved in the player's UI settings and separately in
+`import-panels.toml` for import review. A fresh review shows only the player
+and the import list.
+
+In isolated Wayland sessions, closing EQ in the player and the import list in
+review hid each header through a restart. Both panels reopened from **panels**.
+The import test also verified that the regular config stayed byte-for-byte
+unchanged.
+
+Click a title or use Alt+1 through Alt+5 to fold or restore Player, EQ, Album,
 Activity and Playlist independently. The title strips remain clickable in both
 states without chevrons. The player retains its transport state and title
 while folded. Use `native --reduced-motion` to disable clock

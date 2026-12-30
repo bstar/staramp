@@ -4,7 +4,6 @@ use super::*;
 
 pub(super) fn is_close(action: &str) -> bool {
     action.starts_with("close:")
-        || action.starts_with("fold-button:")
         || matches!(
             action,
             "eq-form:cancel" | "eq-library:close" | "filter:close" | "popup:close"

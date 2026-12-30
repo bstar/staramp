@@ -787,7 +787,11 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
         );
         let toggle = |rack: &mut Rack<'_>, name: &str| {
             let s = rack.surface.as_ref().unwrap();
-            let button = format!("fold-button:{name}");
+            let button = if name == "player" {
+                "close:app".to_owned()
+            } else {
+                format!("close:{name}")
+            };
             let r = s.hits.iter().find(|h| h.action == button).unwrap().rect;
             assert_eq!((r.width, r.height), (32 * scale as u16, 32 * scale as u16));
             let settings = s
@@ -806,9 +810,7 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
                 )),
                 "{name} close glyph"
             );
-            let r = if scale == 1 {
-                r
-            } else {
+            let r = {
                 let title = format!("fold:{name}");
                 s.hits.iter().find(|h| h.action == title).unwrap().rect
             };

@@ -345,16 +345,12 @@ impl App {
             matches!(cfg.ui.graphical_palette.as_str(), "classic" | "theme"),
             "ui.graphical_palette must be classic or theme"
         );
-        if !cfg.ui.graphical_rack_initialized {
+        if self.import.is_none() && !cfg.ui.graphical_rack_initialized {
             self.panels.eq = true;
             self.panels.album = true;
             self.panels.history = true;
             self.panels.playlist = true;
-            self.panels.focus = if self.import.is_some() {
-                Focus::Playlist
-            } else {
-                Focus::Player
-            };
+            self.panels.focus = Focus::Player;
             self.vis.mode = VisMode::Leds;
             self.saving.pending.insert(
                 ("ui".into(), "graphical_rack_initialized".into()),
@@ -362,12 +358,6 @@ impl App {
             );
         }
         if self.import.is_some() {
-            // Keep the inbox directly under the transport, even when the
-            // ordinary rack has enough panels to fill the whole window.
-            self.panels.eq = false;
-            self.panels.album = false;
-            self.panels.history = false;
-            self.panels.focus = Focus::Playlist;
             self.prepare_playlist_rows();
             let folds: std::collections::HashSet<_> = self
                 .queue
@@ -569,6 +559,13 @@ impl Rack<'_> {
     // All rack headers share one trailing edge, including folded modules.
     fn header_controls(&self, s: &mut Surface, c: &Colors, settings: &str, close: &str) {
         let w = s.width;
+        if settings == "settings:player" {
+            classic::label(s, R::new(w - 176, 5, 56, 30), "panels", &c.dim, 11, false);
+            s.hits.push(HitRegion {
+                rect: R::new(w - 186, 3, 66, 32),
+                action: "panels".into(),
+            });
+        }
         let rect = R::new(w - 120, 3, 76, 32);
         classic::label(
             s,
@@ -618,8 +615,7 @@ impl Rack<'_> {
             label(&mut s, &header_colors, title_rect, title, 12, true);
         }
         let action = format!(
-            "{}:{}",
-            if self.desktop { "fold-button" } else { "close" },
+            "close:{}",
             match focus {
                 Focus::Equalizer => "eq",
                 Focus::Album => "album",
@@ -700,7 +696,7 @@ impl Rack<'_> {
             );
             classic::label(
                 &mut header,
-                R::new(176, 7, w - 310, 24),
+                R::new(176, 7, w.saturating_sub(376), 24),
                 summary,
                 &c.ink,
                 12,
@@ -737,6 +733,14 @@ impl Rack<'_> {
         } else {
             native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
         };
+        // Reserve the extra header control only in the rack.
+        for node in &mut player.nodes {
+            if let Primitive::Text { text, rect, .. } = node {
+                if text == "bit-perfect" && rect.y == 5 {
+                    rect.x = rect.x.saturating_sub(66);
+                }
+            }
+        }
         player.hits.insert(
             0,
             HitRegion {
@@ -750,7 +754,7 @@ impl Rack<'_> {
         append(surface, player, 0, 0, 0..player_h, density, "player");
         if !folded && self.desktop {
             let left = 164;
-            let right = w.saturating_sub(if state.bit_perfect { 228 } else { 128 });
+            let right = w.saturating_sub(if state.bit_perfect { 294 } else { 194 });
             let output = if crate::audio::relay::enabled() {
                 "Output · client"
             } else if self.app.is_mirror() {
@@ -785,11 +789,7 @@ impl Rack<'_> {
             rect: R::new(7, 3, 154, 32),
             action: "fold:player".into(),
         });
-        let action = if self.desktop {
-            "fold-button:player"
-        } else {
-            "close:app"
-        };
+        let action = "close:app";
         self.header_controls(surface, &c, "settings:player", action);
         player_h
     }
@@ -2303,10 +2303,7 @@ impl Rack<'_> {
     }
     fn action(&mut self, name: &str, x: u16, y: u16) {
         tracing::debug!(action = name, x, y, "Graphical control activated");
-        if let Some(module) = name
-            .strip_prefix("fold:")
-            .or_else(|| name.strip_prefix("fold-button:"))
-        {
+        if let Some(module) = name.strip_prefix("fold:") {
             if !self.folded.remove(module) {
                 self.folded.insert(module.to_owned());
             }
@@ -2389,6 +2386,7 @@ impl Rack<'_> {
                 a.handle(Action::NextTheme);
                 self.use_theme_palette();
             }
+            "panels" => a.open_overlay(Focus::Player, Overlay::Panels),
             "close:app" => a.handle(Action::Quit),
             "close:eq" => a.handle(Action::ToggleEqPanel),
             "close:album" => a.handle(Action::ToggleAlbumPanel),
@@ -2875,6 +2873,18 @@ impl Controller for Rack<'_> {
         let state = self.player();
         let player_h = self.draw_player(&mut surface, state);
         let top = player_h + 8;
+        let focus = self.app.panels.focus;
+        let reveal = self.surface.is_some() && !self.modules.iter().any(|(f, _, _)| *f == focus);
+        for (name, panel) in [
+            ("eq", Focus::Equalizer),
+            ("album", Focus::Album),
+            ("activity", Focus::History),
+            ("playlist", Focus::Playlist),
+        ] {
+            if !self.app.panel_open(panel) {
+                self.folded.remove(name);
+            }
+        }
         self.modules.clear();
         let mut modules = Vec::new();
         let mut y = i32::from(top);
@@ -2943,6 +2953,9 @@ impl Controller for Rack<'_> {
             y += i32::from(hh) + bottom_gap;
         }
         self.max_offset = (y - i32::from(content_bottom)).max(0) as u16;
+        if let Some((_, y, _)) = self.modules.iter().find(|(f, _, _)| reveal && *f == focus) {
+            self.offset = (y - i32::from(top)).max(0) as u16;
+        }
         self.offset = self.offset.min(self.max_offset);
         // Clamp against the new layout before painting, so resizing or closing
         // a module cannot leave a frame at the previous scroll offset.
@@ -3627,15 +3640,15 @@ impl Controller for Rack<'_> {
                         .and_then(|s| s.hit(px as u16, py as u16))
                         .filter(|hit| {
                             hit.action.starts_with("fold:")
-                                || hit.action.starts_with("fold-button:")
+                                || hit.action.starts_with("close:")
                                 || matches!(
                                     hit.action.as_str(),
-                                    "close:app" | "theme-next" | "help" | "crossfade"
+                                    "panels" | "theme-next" | "help" | "crossfade"
                                 )
                         })
                         .map(|hit| hit.action.clone())
                     {
-                        if name.starts_with("fold-button:") {
+                        if name.starts_with("close:") {
                             self.skin.pressed = Some(name.clone());
                             self.skin.hovered = Some(name.clone());
                         }
@@ -3978,6 +3991,35 @@ impl App {
         };
         #[cfg(feature = "native-window")]
         window::verify_layout(&mut rack)?;
+        {
+            let old_focus = rack.app.panels.focus;
+            let desktop = rack.desktop;
+            rack.desktop = true;
+            rack.app.panels.focus = Focus::Playlist;
+            let v = Viewport {
+                width: 1200,
+                height: 950,
+                columns: 120,
+                rows: 48,
+                generation: 0,
+            };
+            rack.scene(v);
+            press_button(&mut rack, "fold:eq", 0);
+            rack.scene(v);
+            press_button(&mut rack, "close:eq", 0);
+            rack.scene(v);
+            assert!(!rack.app.panels.eq);
+            assert!(!rack.modules.iter().any(|m| m.0 == Focus::Equalizer));
+            assert!(!crate::config::Config::load()?.ui.show_equalizer);
+            press_button(&mut rack, "panels", 0);
+            rack.scene(v);
+            press_button(&mut rack, "popup:row:0", 0);
+            rack.scene(v);
+            assert_eq!(rack.modules[0].2, EQ_HEIGHT);
+            assert!(crate::config::Config::load()?.ui.show_equalizer);
+            rack.app.panels.focus = old_focus;
+            rack.desktop = desktop;
+        }
         // The window shows the rack inset from its edges, and a pointer there
         // reaches the control drawn under it.
         {
@@ -7356,6 +7398,12 @@ impl App {
             }],
         );
         rack.app.panels.picker = false;
+        let normal = std::fs::read(crate::paths::config_file()?)?;
+        rack.action("close:playlist", 0, 0);
+        assert!(!ImportPanels::load().playlist);
+        rack.app.apply_setting(Setting::Panel(Focus::Playlist));
+        assert!(ImportPanels::load().playlist);
+        assert_eq!(normal, std::fs::read(crate::paths::config_file()?)?);
         rack.app.panels.eq = false;
         rack.app.panels.album = false;
         rack.app.panels.history = false;

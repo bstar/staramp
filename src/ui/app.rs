@@ -188,6 +188,7 @@ struct Chooser {
 /// What a settings row does when it is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
+    Panel(Focus),
     Graphics,
     FetchArt,
     ChooseCover,
@@ -259,6 +260,7 @@ enum Setting {
 /// rows a refresh rebuilds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Overlay {
+    Panels,
     Settings,
     Filter,
     Gravity,
@@ -275,6 +277,7 @@ impl Overlay {
     fn heading(self) -> &'static str {
         match self {
             Overlay::Settings => "SETTINGS",
+            Overlay::Panels => "PANELS",
             Overlay::Filter => "SORTING",
             Overlay::Gravity => "GRAVITY",
             Overlay::Joining => "ALREADY PLAYING",
@@ -334,6 +337,38 @@ struct PlaylistAddState {
     step: PlaylistAddStep,
     cursor: usize,
     scroll: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ImportPanels {
+    equalizer: bool,
+    album: bool,
+    activity: bool,
+    playlist: bool,
+}
+
+impl ImportPanels {
+    fn path() -> anyhow::Result<PathBuf> {
+        Ok(crate::paths::config_dir()?.join("import-panels.toml"))
+    }
+
+    fn load() -> Self {
+        Self::path()
+            .ok()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|data| toml::from_str(&data).ok())
+            .unwrap_or(Self {
+                equalizer: false,
+                album: false,
+                activity: false,
+                playlist: true,
+            })
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        starcore::fs::write_private(&Self::path()?, toml::to_string(self)?.as_bytes())?;
+        Ok(())
+    }
 }
 
 struct ImportMode {
@@ -3787,8 +3822,16 @@ impl App {
         queue.set_shuffle(false);
         queue.set_grouping(Some(false));
         drop(queue);
-        self.panels.playlist = true;
-        self.panels.focus = Focus::Playlist;
+        let layout = ImportPanels::load();
+        self.panels.eq = layout.equalizer;
+        self.panels.album = layout.album;
+        self.panels.history = layout.activity;
+        self.panels.playlist = layout.playlist;
+        self.panels.focus = if layout.playlist {
+            Focus::Playlist
+        } else {
+            Focus::Player
+        };
         self.queue.name = "IMPORT · oldest first".into();
         self.queue.source = None;
         self.queue.cursor = 0;
@@ -6344,6 +6387,27 @@ impl App {
             End if self.panels.focus == Focus::History => self.history_to_end(true),
             End => self.cursor_to_end(true),
             Activate => self.play_track_at_cursor(),
+        }
+        if matches!(
+            action,
+            ToggleEqPanel | ToggleAlbumPanel | ToggleHistoryPanel | TogglePlaylistPanel
+        ) {
+            if !self.panel_open(self.panels.focus) {
+                self.panels.focus = Focus::Player;
+            }
+            if self.import.is_some() {
+                let layout = ImportPanels {
+                    equalizer: self.panels.eq,
+                    album: self.panels.album,
+                    activity: self.panels.history,
+                    playlist: self.panels.playlist,
+                };
+                if let Err(error) = layout.save() {
+                    self.note(format!("cannot save import panels: {error}"));
+                }
+            } else {
+                self.flush_settings();
+            }
         }
     }
 
@@ -9030,6 +9094,27 @@ impl App {
     /// setting that had no way to change it at all.
     fn settings_for(&self, panel: Focus, kind: Overlay) -> (String, Vec<(settings::Row, Setting)>) {
         use settings::Row;
+        if kind == Overlay::Panels {
+            let import = self.import.is_some();
+            let rows = [
+                (Focus::Equalizer, "Equalizer"),
+                (Focus::Album, "Album"),
+                (Focus::History, "Activity"),
+                (
+                    Focus::Playlist,
+                    if import { "Import review" } else { "Playlist" },
+                ),
+            ]
+            .into_iter()
+            .map(|(focus, label)| {
+                (
+                    Row::setting(label, on_off(self.panel_open(focus))),
+                    Setting::Panel(focus),
+                )
+            })
+            .collect();
+            return ((if import { "Import" } else { "Player" }).into(), rows);
+        }
         if kind == Overlay::Filter {
             return self.sorting_for();
         }
@@ -10034,6 +10119,19 @@ impl App {
 
     fn apply_setting(&mut self, item: Setting) {
         match item {
+            Setting::Panel(panel) => {
+                self.over.settings = None;
+                self.handle(match panel {
+                    Focus::Equalizer => Action::ToggleEqPanel,
+                    Focus::Album => Action::ToggleAlbumPanel,
+                    Focus::History => Action::ToggleHistoryPanel,
+                    Focus::Playlist => Action::TogglePlaylistPanel,
+                    Focus::Player => return,
+                });
+                if self.panel_open(panel) {
+                    self.panels.focus = panel;
+                }
+            }
             Setting::Graphics => self.cycle_graphics(),
             Setting::FetchArt => self.toggle_art_fetch(),
             // The answer is kept for this playlist, so the next `space` goes

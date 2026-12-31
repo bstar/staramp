@@ -230,21 +230,25 @@ with tempfile.TemporaryDirectory(prefix='amp-pcm-', dir='/tmp') as temporary:
         send(type='media', message=dict(kind='pcm_finished', session=final['session'], epoch=final['epoch']))
         media('pcm_close')
         assert json.loads(ctl('status'))['state'] == 'stopped'
-        process.stdin.close()
-        process.wait(timeout=5)
-        # A second controller uses the original owner via IPC.
+        # A second controller mirrors over IPC. Opening and closing it must
+        # leave the first frontend's route and playback intact.
+        owner = process, messages, server_pid
         attach(name='mirror', cells=True)
         assert json.loads(ctl('status'))['state'] == 'stopped'
         play_first()
-        mirrored = media('pcm_open')
-        credit(mirrored, 1)
-        block = media('pcm_chunk')
-        assert base64.b64decode(block['data']) == payload[:len(base64.b64decode(block['data']))]
-        send(type='media', message=dict(kind='audio_error', session=mirrored['session'], epoch=mirrored['epoch'], message='Local audio: isolated device failure'))
-        media('pcm_close')
-        assert json.loads(ctl('status'))['state'] == 'paused', 'Local device failure did not pause owner'
         key('char:q', 4)
         assert process.wait(timeout=5) == 0
+        process, messages, server_pid = owner
+        assert json.loads(ctl('status'))['state'] == 'playing'
+        playing = media('pcm_open')
+        credit(playing, 1)
+        block = media('pcm_chunk')
+        assert base64.b64decode(block['data']) == payload[:len(base64.b64decode(block['data']))]
+        send(type='media', message=dict(kind='audio_error', session=playing['session'], epoch=playing['epoch'], message='Local audio: isolated device failure'))
+        media('pcm_close')
+        assert json.loads(ctl('status'))['state'] == 'paused', 'Local device failure did not pause owner'
+        process.stdin.close()
+        process.wait(timeout=5)
         attach(only=True, precise=False)
         assert json.loads(ctl('status'))['state'] == 'paused', 'Legacy frontend did not pause owner'
         key('char:q', 5)

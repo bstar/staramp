@@ -6,10 +6,10 @@ listening time. Reading bytes, observing a session or sending a command never
 submits a listen.
 
 Hosting is off by default. The HTTPS server implements enrollment, device
-discovery, browsing, isolated queues and streaming. Authorized session
-and control requests still return 501 `not_implemented`. The loopback mock
-demonstrates those handlers with synthetic data and a fixed clock. Neither
-host starts a player or opens provider credentials.
+discovery, browsing, streaming and independent playback sessions. Each
+paired player fetches audio and applies its session's transport and volume
+locally. The host does not start an audio device or open provider credentials.
+The loopback mock uses synthetic data and a fixed clock.
 
 ## Serve a local index
 
@@ -107,7 +107,10 @@ Run the isolated live test with OpenSSL on PATH and the pinned dev shell.
 It scans disposable silence and seeded noise, verifies a temporary certificate
 and checks the API without a display or audio device. It compares original and
 converted bytes, cancels one of two active requests and resumes it while the
-other continues. Add `--slow-stream` to keep reading past the 30-second timeout.
+other continues. Two players read different PCM streams while a remote
+pauses one. The test checks both clocks, races two commands at one revision
+and verifies that the activity database stays absent. Add `--slow-stream`
+to keep reading past the 30-second timeout.
 
 ```sh
 nix develop --offline -c cargo build --locked --offline
@@ -213,13 +216,14 @@ albums. Follow cursors on the same route with the same search term.
 | `GET /queue` | Initially `{"revision":1,"queue":[]}` |
 | `PUT /queue` | Replace the queue with an `application/json` object of the same shape, using the current revision and ordered track IDs. Limit 16 KiB |
 
-Replacing the queue returns its new contents and increments the revision.
-An empty array clears it. A stale revision returns 409 and any unknown
-track returns 404 without applying a partial change. A rescan removes
-missing tracks and increments the revision if the queue changed. This
-queue belongs to the caller and requires `playback` for reads and writes.
-It lasts until the host exits. Editing it never starts playback, edits
-the desktop or SSH queue, or records a listen.
+The paired caller's `/queue` is a view of its session with the same revision.
+Both reads and writes require `playback`. A replacement stops playback,
+resets index and position to zero, preserves volume and returns the new
+queue with the next revision. An empty array clears it. A stale revision
+returns 409 and any unknown track returns 404 without applying a partial
+change. A rescan removes missing tracks and increments the revision if
+the queue changed. It preserves the selected occurrence and position when
+possible. If that track disappears, playback stops at index zero.
 
 ### Stream
 
@@ -282,10 +286,23 @@ compressed media and issue a separate session seek.
 
 Poll `GET /sessions/s_A9v` for the latest snapshot. Each player owns its
 queue, zero-based index, playhead, state and integer volume percentage.
-The current track is `queue[index]`. A session ID lasts for the lifetime
-of that player session, independently of a listen or presence ID. A new
-session starts at revision 1. Ordinary clock ticks do not increment it.
-The mock holds time fixed between commands, even while playing.
+Use the session ID from `GET /devices`. Each paired device with `playback`
+gets one in-memory session. Restarting the server discards queues and issues
+fresh session IDs. The desktop and SSH players remain separate.
+
+Live sessions start stopped at revision 1 with an empty queue, index and
+position zero and volume 60. Load a track before playing, pausing or seeking.
+The live snapshot includes `now_playing_id`, the opaque ID at `queue[index]`
+while playing or paused and null when stopped. This is session state only.
+Listening history and expiring provider presence belong to the playback owner.
+
+While playing, the host estimates position using a monotonic clock. Ordinary
+ticks keep the revision unchanged. Each known track boundary advances the
+revision, moving to the next item or stopping at position zero on the final
+item. For unknown durations, the player must signal the end with `stop` or
+load the next item. Players poll their own session to apply remote changes.
+A pause freezes the playhead. The player pauses its output and can close
+its stream independently. The mock holds time fixed between commands.
 
 ```json
 {"id":"s_A9v","device_id":"cb230cf7-e6dc-4073-85ba-3f71fc99ff00","revision":1,"state":"paused","queue":["t_j8M","t_4Lq"],"index":0,"position_ms":0,"volume":60}

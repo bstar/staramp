@@ -6,11 +6,10 @@ listening time. Reading bytes, observing a session or sending a command never
 submits a listen.
 
 Hosting is off by default. The HTTPS server implements enrollment, device
-discovery, browsing and isolated queues. It checks access to streams and
-sessions, then returns 501 `not_implemented` for authorized requests until
-the streaming and playback handlers land. The loopback mock demonstrates
-those handlers with synthetic data and a fixed clock. Neither starts a
-player or opens provider credentials.
+discovery, browsing, isolated queues and streaming. Authorized session
+and control requests still return 501 `not_implemented`. The loopback mock
+demonstrates those handlers with synthetic data and a fixed clock. Neither
+host starts a player or opens provider credentials.
 
 ## Serve a local index
 
@@ -105,8 +104,10 @@ or text matching the scanner's filename fallback gets a neutral label,
 even when a real tag happens to match that fallback.
 
 Run the isolated live test with OpenSSL on PATH and the pinned dev shell.
-It scans disposable silent tracks, verifies a temporary certificate and
-checks the API without a display or audio device.
+It scans disposable silence and seeded noise, verifies a temporary certificate
+and checks the API without a display or audio device. It compares original and
+converted bytes, cancels one of two active requests and resumes it while the
+other continues. Add `--slow-stream` to keep reading past the 30-second timeout.
 
 ```sh
 nix develop --offline -c cargo build --locked --offline
@@ -224,8 +225,36 @@ the desktop or SSH queue, or records a listen.
 
 `GET /streams/t_j8M` returns the whole representation with 200,
 `Content-Type`, `Content-Length`, a strong `ETag` and `Accept-Ranges: bytes`.
+Use the opaque track ID from the library and a playback grant. Each request
+has its own file position. A missing file, symlink or changed indexed size
+or modification time returns 404. Rescan changed files and refresh the IDs.
+
+The live host selects a representation using `Accept`. It honors MIME types,
+`audio/*`, `*/*` and quality weights. The original wins a tie, including when
+the header is absent. For example, a client that supports MP3 and PCM can
+send `Accept: audio/mpeg, audio/wav;q=0.8`. It receives the original for MP3
+and a PCM WAV for FLAC. Send the same preferences on retries.
+
+| Original file | Content-Type |
+| --- | --- |
+| MP3 | `audio/mpeg` |
+| ADTS AAC | `audio/aac` |
+| M4A, M4B, MP4 | `audio/mp4` |
+| FLAC | `audio/flac` |
+| WAV | `audio/wav` |
+
+Original bytes include embedded tags and artwork. The host streams them in
+bounded chunks. For CUE spans, other formats or an accepted WAV fallback,
+it decodes just the requested audio into 16-bit PCM at the source rate.
+Conversion supports mono and stereo up to 768 kHz and 512 MiB of PCM per
+request. It prepares a private temporary file before responding, including
+on range retries, to give exact byte lengths and validators. Allow for
+conversion time and temporary space. An incompatible request returns
+406 `not_acceptable`. Connections time out after 30 seconds without progress,
+including the initial wait for response headers.
+
 The mock serves the same three-second mono 8 kHz 8-bit PCM WAV for every
-valid track. Real format negotiation and transcoding are separate work.
+valid track.
 
 Send one inclusive byte interval, open end (`bytes=10044-`) or suffix
 (`bytes=-8`). Clip the end to the last byte. For example, request

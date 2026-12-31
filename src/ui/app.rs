@@ -3624,8 +3624,7 @@ impl App {
                 self.queue.name = name.clone();
                 self.queue.source = Some(path.to_path_buf());
                 self.panels.playlist = true;
-                self.queue.cursor = 0;
-                self.queue.scroll = 0;
+                self.reset_playlist_filter();
                 self.note(format!("{name} \u{2014} {n} tracks"));
             }
             Ok(_) => self.note(format!("{name} is empty")),
@@ -4240,6 +4239,15 @@ impl App {
         }
     }
 
+    // A search belongs to the previous queue. Only reset it after a
+    // successful load, so cancelling the picker preserves the current view.
+    fn reset_playlist_filter(&mut self) {
+        self.saving.filter_dirty |= !self.edit.words.is_empty();
+        self.edit.words.clear();
+        self.edit.typing = None;
+        self.filter_changed();
+    }
+
     fn load_selected_playlist(&mut self) {
         let Some(entry) = self.over.playlists.get(self.over.picker_cursor) else {
             return;
@@ -4261,8 +4269,7 @@ impl App {
                 // library. The picker is how a playlist is normally chosen, so
                 // this was every session started the ordinary way.
                 self.queue.source = Some(path);
-                self.queue.cursor = 0;
-                self.queue.scroll = 0;
+                self.reset_playlist_filter();
                 self.panels.picker = false;
                 self.note(format!("{name} — {n} tracks"));
             }

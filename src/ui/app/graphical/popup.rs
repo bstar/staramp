@@ -1119,6 +1119,7 @@ mod tests {
         let vfs = Arc::new(crate::vfs::Vfs::local(dir.path().to_owned()));
         let player = Player::new_embedded(vfs, None, None).unwrap();
         let mut app = App::build_player(Arc::new(player), vec![], &cfg, true).unwrap();
+        app.edit.words = "unrelated artist".into();
         // Like a mirror, start without calling set_playlists.
         assert!(app.over.playlists.is_empty());
         let path = dir.path().join("Disc one.m3u");
@@ -1148,6 +1149,8 @@ mod tests {
         assert!(!rack.app.panels.picker);
         assert_eq!(rack.app.queue.source.as_ref(), Some(&path));
         assert_eq!(rack.app.queue.name, "Disc one");
+        assert!(rack.app.filter_query().is_empty());
+        assert!(rack.app.saving.filter_dirty);
 
         std::fs::write(dir.path().join("Second.m3u"), "second.flac\n").unwrap();
         rack.app.handle(Action::OpenPlaylistPicker);

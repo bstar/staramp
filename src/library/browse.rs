@@ -206,6 +206,25 @@ impl Model {
         Ok(Self::build(raws, generation))
     }
 
+    /// The index predates tag provenance. Treat an exact filename fallback
+    /// as private before grouping or borrowing it for a sibling's artist.
+    pub fn load_for_media(db: &Db, generation: i64) -> Result<Model> {
+        let mut rows = Self::read(db)?;
+        for row in &mut rows {
+            if !row.item.uri.is_cue() {
+                let path = std::path::Path::new(row.item.uri.backing_path());
+                let (artist, title) = super::tags::from_filename(path);
+                if row.item.artist == artist {
+                    row.item.artist = None;
+                }
+                if row.item.title == title {
+                    row.item.title = None;
+                }
+            }
+        }
+        Ok(Self::build(rows, generation))
+    }
+
     fn read(db: &Db) -> Result<Vec<Raw>> {
         // Every row, not just the canonical ones: `by_uri` has to cover what
         // the browser hides.

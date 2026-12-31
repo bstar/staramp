@@ -92,8 +92,16 @@ impl Db {
     /// Read-only handle for the UI, so rendering never contends with a scan.
     /// WAL allows any number of readers alongside the single writer.
     pub fn open_readonly(path: &Path) -> Result<Self> {
-        use rusqlite::OpenFlags;
         crate::activity::ensure_store()?;
+        let db = Self::open_index_only(path)?;
+        // No DDL against an index downloaded from another machine.
+        crate::activity::attach(&db.conn, false, false)?;
+        Ok(db)
+    }
+
+    /// The media host has no reason to open or initialise listening history.
+    pub fn open_index_only(path: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -101,10 +109,6 @@ impl Db {
         .with_context(|| format!("opening index read-only at {}", path.display()))?;
         harden(&conn)?;
         conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
-        // `initialize` is false, so nothing here runs DDL against the file
-        // that was just opened. On the remote path that file came off another
-        // machine, and the attach inherits this connection's read-only flag.
-        crate::activity::attach(&conn, false, false)?;
         Ok(Self { conn })
     }
 }
@@ -410,8 +414,8 @@ impl Db {
         let next = self.generation()? + 1;
         self.conn.execute(
             "INSERT INTO scan_state (id, generation, phase, started_at, files_total, files_done)
-             VALUES (1, ?1, 0, ?2, 0, 0)
-             ON CONFLICT(id) DO UPDATE SET generation = ?1, phase = 0, started_at = ?2",
+             VALUES (1, ?1, 1, ?2, 0, 0)
+             ON CONFLICT(id) DO UPDATE SET generation = ?1, phase = 1, started_at = ?2",
             (next, now_secs()),
         )?;
         Ok(next)

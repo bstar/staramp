@@ -1,0 +1,152 @@
+//! Opt-in HTTPS media service. No player, IPC, provider or UI startup.
+mod catalog;
+mod http;
+
+use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{ensure, Context, Result};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio_rustls::rustls::{
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    ServerConfig,
+};
+use tokio_rustls::TlsAcceptor;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Specific private IP and port. Port zero selects a free port.
+    #[arg(long, default_value = "127.0.0.1:8765")]
+    bind: SocketAddr,
+    /// PEM certificate chain valid for the host.
+    #[arg(long)]
+    cert: PathBuf,
+    /// Private PEM key, readable only by its owner.
+    #[arg(long)]
+    key: PathBuf,
+    /// Read a dedicated bearer credential from a private file.
+    #[arg(long)]
+    token_file: PathBuf,
+}
+
+fn private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    }
+}
+
+fn check_private(path: &Path) -> Result<()> {
+    let meta = path.metadata()?;
+    ensure!(
+        meta.is_file() && meta.permissions().mode() & 0o077 == 0,
+        "use an owner-only regular file (chmod 600)"
+    );
+    Ok(())
+}
+
+pub fn serve(opts: Options) -> Result<()> {
+    ensure!(
+        private(opts.bind.ip()),
+        "bind to a specific loopback or private address"
+    );
+    check_private(&opts.token_file).context("checking media token file")?;
+    let token = std::fs::read_to_string(opts.token_file)?;
+    let token = token.trim_end_matches(['\r', '\n']);
+    ensure!(
+        (32..=128).contains(&token.len())
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+        "expected a 32–128 character base64url or hexadecimal media token"
+    );
+    let auth = blake3::hash(token.as_bytes());
+
+    check_private(&opts.key).context("checking TLS key")?;
+    let certs = CertificateDer::pem_file_iter(opts.cert)?.collect::<Result<Vec<_>, _>>()?;
+    let key = PrivateKeyDer::from_pem_file(opts.key)?;
+    let tls = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    let root = crate::config::Config::load()?.require_library_root()?;
+    let host = catalog::Host::open(crate::paths::index_file()?, root)
+        .context("opening library for serving (run staramp scan first)")?;
+    let host = Arc::new(Mutex::new(host));
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async move {
+            let listener = TcpListener::bind(opts.bind)
+                .await
+                .context("binding media server")?;
+            println!("https://{}", listener.local_addr()?);
+            let slots = Arc::new(Semaphore::new(32));
+            loop {
+                let (stream, peer) = listener.accept().await?;
+                if !private(peer.ip()) {
+                    continue;
+                }
+                let Ok(permit) = slots.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let permit = Arc::new(permit);
+                let acceptor = acceptor.clone();
+                let host = host.clone();
+                tokio::spawn(async move {
+                    // One bounded request per connection. Never log client input or TLS errors.
+                    let connection = async move {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let service = service_fn(move |request| {
+                            http::handle(request, auth, host.clone(), permit.clone())
+                        });
+                        let _ = http1::Builder::new()
+                            .keep_alive(false)
+                            .max_buf_size(16 * 1024)
+                            .serve_connection(TokioIo::new(tls), service)
+                            .await;
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(30), connection).await;
+                });
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_interfaces_and_peers_only() {
+        for ip in [
+            "127.0.0.1",
+            "10.4.1.2",
+            "172.31.0.1",
+            "192.168.0.1",
+            "::1",
+            "fd00::a",
+        ] {
+            assert!(private(ip.parse().unwrap()));
+        }
+        for ip in [
+            "0.0.0.0",
+            "::",
+            "8.8.8.8",
+            "172.32.0.1",
+            "2001:db8::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!private(ip.parse().unwrap()));
+        }
+    }
+}

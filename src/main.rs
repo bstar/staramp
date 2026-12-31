@@ -10,6 +10,7 @@ mod fx;
 mod ipc;
 mod journey;
 mod library;
+mod media;
 mod mirror;
 // MPRIS is D-Bus, which exists on Linux and nowhere else this runs. The stub
 // has the same shape, so nothing downstream needs to know which one it got.
@@ -131,6 +132,9 @@ enum ScrobbleCmd {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the indexed library over HTTPS without starting a player.
+    #[command(visible_alias = "headless")]
+    Serve(media::Options),
     /// Open a local native rack window without a terminal presenter.
     #[cfg(feature = "native-window")]
     Native {
@@ -324,6 +328,10 @@ fn main() -> Result<()> {
     }
 
     let mut cli = Cli::parse();
+    if let Some(Command::Serve(options)) = cli.command {
+        anyhow::ensure!(cli.ssh.is_none(), "serve uses the local index only");
+        return media::serve(options);
+    }
     #[cfg(feature = "native-window")]
     let desktop_import = matches!(cli.command, Some(Command::Import { native: true, .. }));
     #[cfg(not(feature = "native-window"))]
@@ -461,7 +469,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "terminal-graphics")]
         Some(Command::Graphical { .. }) => unreachable!("handled before startup"),
-        Some(Command::Embed { .. }) => unreachable!("handled before startup"),
+        Some(Command::Embed { .. } | Command::Serve(_)) => unreachable!("handled before startup"),
         Some(Command::Decode {
             input,
             output,

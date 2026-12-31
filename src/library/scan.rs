@@ -189,6 +189,12 @@ pub fn scan(db: &mut Db, root: &Path, opts: &ScanOptions) -> Result<ScanStats> {
     // Phase 6: drop what is gone, and rebuild search.
     stats.removed = remove_stale(db, generation)?;
     rebuild_fts(db)?;
+    // Readers may only publish this generation after the last batch. Zero
+    // also describes completed indexes built before the headless service.
+    db.conn.execute(
+        "UPDATE scan_state SET phase = 0 WHERE id = 1 AND generation = ?1",
+        [generation],
+    )?;
 
     stats.elapsed_secs = began.elapsed().as_secs_f64();
     Ok(stats)

@@ -6,7 +6,7 @@ use rusqlite::{OpenFlags, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 pub(super) const SCHEMA: &str = "
-    CREATE TABLE mobile_receipt (
+    CREATE TABLE IF NOT EXISTS mobile_receipt (
         device_id TEXT NOT NULL,
         occurrence_id TEXT NOT NULL,
         event_id TEXT NOT NULL UNIQUE,

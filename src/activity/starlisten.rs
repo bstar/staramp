@@ -11,7 +11,7 @@ use super::{Provider, QueueItem, Store};
 // Local snapshot, never a request body. Keep routing separate from tags.
 // A play earned without verified credentials has no automatic destination.
 pub(super) const SCHEMA: &str = "
-    CREATE TABLE starlisten_event (
+    CREATE TABLE IF NOT EXISTS starlisten_event (
         history_id INTEGER PRIMARY KEY REFERENCES play_history(id) ON DELETE CASCADE,
         event_id TEXT NOT NULL UNIQUE,
         server TEXT, owner_id TEXT, device_id TEXT,

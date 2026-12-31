@@ -1550,6 +1550,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_player_resetting_the_version_does_not_prevent_reopening() {
+        let mut store = memory_store();
+        store.conn.pragma_update(None, "user_version", 2).unwrap();
+        migrate_schema(&mut store.conn).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
+    }
+
+    #[test]
     fn pending_is_limited_per_destination_and_never_guesses_a_provider() {
         let store = memory_store();
         let mut item = QueueItem::new(crate::playlist::uri::TrackUri::parse("test.flac"));

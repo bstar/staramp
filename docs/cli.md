@@ -68,7 +68,7 @@ staramp art retry                           # forget every "no cover found"
 staramp analyze --status                    # sonic-index coverage
 staramp analyze --all                       # analyze everything pending
 staramp scrobble auth lastfm                # store a provider's credentials
-staramp scrobble auth starlisten            # check device access, leave queue switch unchanged
+staramp scrobble auth starlisten            # check device access, leave enable switch unchanged
 staramp scrobble status                     # providers and per-provider queue counts
 staramp scrobble snapshot                   # JSON provider state and recent local listens
 staramp scrobble logout lastfm              # forget them and disable it
@@ -89,7 +89,7 @@ staramp ctl volume 0.5
 staramp ctl shuffle          # toggles, prints the new state
 staramp ctl repeat           # off, all, one
 staramp ctl set-scrobble lastfm on
-staramp ctl set-scrobble starlisten on     # queue locally only
+staramp ctl set-scrobble starlisten on     # submit new listens and now playing
 staramp ctl status           # JSON
 ```
 

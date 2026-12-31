@@ -1,7 +1,7 @@
 # Listening history, scrobbling and Discord
 
 Local history is always on and needs nothing. Last.fm, ListenBrainz,
-the star/LISTEN queue and Discord are independent and off by default.
+star/LISTEN and Discord are independent and off by default.
 
 ## Local listening history
 
@@ -55,17 +55,13 @@ application. ListenBrainz wants the user token from your profile.
 
 ### star/LISTEN queue
 
-This build stores eligible listens locally for star/LISTEN. Uploads and
-now-playing updates are unavailable. Last.fm and ListenBrainz continue
-to submit independently.
-
-Choose **connect star/LISTEN (queue only)** in Activity settings or run
+Choose **connect star/LISTEN** in Activity settings or run
 `staramp scrobble auth starlisten`. Enter the HTTPS server address without
 a path, then paste the device token at the masked prompt. The player checks
 write access before saving the server, device identity and token together in
 `credentials.toml`. Connecting leaves the enable switch unchanged.
 
-Turn on **star/LISTEN queue** in Activity settings or set `starlisten = true`
+Turn on **star/LISTEN** in Activity settings or set `starlisten = true`
 under `[scrobble]`. The default is off. The switch must be on when a tagged
 track first qualifies. For a three-minute song, that happens after 90 seconds
 of listening. Turning the switch on at 89 seconds includes that play once it
@@ -73,22 +69,50 @@ qualifies. Turning it on after 90 seconds leaves that play local, even if
 the song is still playing. Earlier listens require a separate history import,
 which this build does not provide.
 
+While enabled, star/AMP sends the artist and title to the connected device's
+now-playing endpoint when playback starts. This temporary status has a
+15-second heartbeat. It clears on pause or stop and expires after 30 seconds
+if the connection disappears. It earns no listening credit.
+
 Each new qualifying play gets one event ID that survives restarts. Playing
 the song again earns a new ID. The queue keeps the original tags and the
 connected server, account and device with each event. Plays queued without
 a verified connection stay local and unassigned when you connect later.
+When upgrading from a queue-only build, enabled submissions resume for
+events that match the connected server, account and device. Disable
+`starlisten` before starting the player to keep those events local.
 
 `staramp scrobble status` and `staramp scrobble snapshot` show outstanding
 counts for each provider and the combined total. Use
 `staramp scrobble logout starlisten` to clear the credentials and disable
 the saved switch. Queued rows stay in the activity database.
 
+### Delivery and retries
+
+Each provider sends independently. The playback owner can keep recording
+listens while a provider is offline. Pending submissions and retry deadlines
+survive shutdown. star/LISTEN recognizes the original event ID if a reply
+was lost after the server saved a listen.
+
+- Temporary failures start a 30-second wait. Each consecutive failure
+  doubles it up to one hour. A longer server delay takes precedence.
+  **Retry** in Activity settings can shorten the local wait. It always
+  respects a server's retry deadline.
+- If a provider rejects your credentials, reconnect that provider with
+  valid credentials. For star/LISTEN, use the same account and device to
+  resume the matching queue.
+- A rejected listen stays in local history with an error. Other listens
+  can still go through. The pending count includes all unsent records,
+  including rejected and unassigned listens. Retry skips those records.
+
 ### What gets submitted
 
 - Eligible listens need real artist and title tags and more than 30 seconds
   of duration. Filenames are never invented as metadata.
-- Failed submissions stay queued with bounded exponential backoff, survive
-  restarts, and can be retried from the panel.
+- star/LISTEN receives the event and device IDs, original UTC start time,
+  artist, title, duration, source and available album and MusicBrainz tags.
+  The player withholds listens with recognizable paths, URLs or credential
+  patterns in the tags.
 - Credentials are stored separately in `credentials.toml` with mode `0600` on
   Unix, never in the ordinary config.
 

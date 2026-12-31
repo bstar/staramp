@@ -16,7 +16,10 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::player::PlayState;
+use crate::config::Scrobble;
 use crate::playlist::queue::QueueItem;
+
+pub mod starlisten;
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -73,7 +76,6 @@ CREATE TABLE IF NOT EXISTS journey_feedback (
 );
 CREATE INDEX IF NOT EXISTS journey_feedback_uri_idx
   ON journey_feedback(uri, created_at DESC);
-PRAGMA user_version = 2;
 "#;
 
 const ATTACHED_SCHEMA: &str = r#"
@@ -91,15 +93,21 @@ CREATE INDEX IF NOT EXISTS activity.stat_last_idx ON track_stat(last_played_at D
 pub enum Provider {
     Lastfm,
     Listenbrainz,
+    Starlisten,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Lastfm, Provider::Listenbrainz];
+    pub const ALL: [Self; 3] = [Self::Lastfm, Self::Listenbrainz, Self::Starlisten];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
 
     pub fn key(self) -> &'static str {
         match self {
             Provider::Lastfm => "lastfm",
             Provider::Listenbrainz => "listenbrainz",
+            Provider::Starlisten => "starlisten",
         }
     }
 
@@ -107,6 +115,25 @@ impl Provider {
         match self {
             Provider::Lastfm => "Last.fm",
             Provider::Listenbrainz => "ListenBrainz",
+            Provider::Starlisten => "star/LISTEN",
+        }
+    }
+}
+
+impl Scrobble {
+    pub fn enabled(self, provider: Provider) -> bool {
+        match provider {
+            Provider::Lastfm => self.lastfm,
+            Provider::Listenbrainz => self.listenbrainz,
+            Provider::Starlisten => self.starlisten,
+        }
+    }
+
+    pub fn set(&mut self, provider: Provider, on: bool) {
+        match provider {
+            Provider::Lastfm => self.lastfm = on,
+            Provider::Listenbrainz => self.listenbrainz = on,
+            Provider::Starlisten => self.starlisten = on,
         }
     }
 }
@@ -117,14 +144,15 @@ impl fmt::Display for Provider {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Credentials {
     lastfm: LastfmCredentials,
     listenbrainz: ListenbrainzCredentials,
+    starlisten: starlisten::Credentials,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct LastfmCredentials {
     api_key: String,
@@ -133,22 +161,51 @@ struct LastfmCredentials {
     username: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct ListenbrainzCredentials {
     token: String,
     username: String,
 }
 
+// Only transports with a wire protocol can receive batches or announce
+// presence. A staged listen cannot accidentally be acknowledged or sent
+// through a different account.
+enum Transport<'a> {
+    Lastfm(&'a LastfmCredentials),
+    Listenbrainz(&'a ListenbrainzCredentials),
+}
+
 impl Credentials {
-    fn load() -> Self {
-        let Ok(path) = crate::paths::credentials_file() else {
-            return Self::default();
-        };
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+    fn transport(&self, provider: Provider) -> Option<Transport<'_>> {
+        match provider {
+            Provider::Lastfm => Some(Transport::Lastfm(&self.lastfm)),
+            Provider::Listenbrainz => Some(Transport::Listenbrainz(&self.listenbrainz)),
+            Provider::Starlisten => None,
+        }
+    }
+
+    // An unreadable or malformed file must never become an empty credential
+    // set on the next login or logout. TOML diagnostics can include secrets.
+    fn load() -> Result<Self> {
+        Self::read(&crate::paths::credentials_file()?)
+    }
+
+    fn read(path: &std::path::Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                toml::from_str(&text).map_err(|_| anyhow::anyhow!("invalid credentials.toml"))
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(Self::default())
+            }
+            Err(e) => Err(e).context("reading credentials.toml"),
+        }
     }
 
     fn configured(&self, p: Provider) -> bool {
@@ -159,6 +216,7 @@ impl Credentials {
                     && !self.lastfm.session_key.is_empty()
             }
             Provider::Listenbrainz => !self.listenbrainz.token.is_empty(),
+            Provider::Starlisten => self.starlisten.configured(),
         }
     }
 
@@ -166,6 +224,7 @@ impl Credentials {
         match p {
             Provider::Lastfm => &self.lastfm.username,
             Provider::Listenbrainz => &self.listenbrainz.username,
+            Provider::Starlisten => "",
         }
     }
 
@@ -178,17 +237,7 @@ impl Credentials {
 /// Create or migrate the permanent activity store before a read-only library
 /// connection tries to attach it.
 pub fn ensure_store() -> Result<()> {
-    let path = crate::paths::activity_file()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating activity directory at {}", parent.display()))?;
-    }
-    let conn = Connection::open(&path)
-        .with_context(|| format!("creating activity database at {}", path.display()))?;
-    conn.execute_batch(SCHEMA)
-        .with_context(|| format!("initializing activity database at {}", path.display()))?;
-    migrate_schema(&conn)?;
-    Ok(())
+    Store::open().map(|_| ())
 }
 
 /// Remember an explicit journey preference in permanent local activity data.
@@ -204,15 +253,28 @@ pub fn record_journey_feedback(uri: &str, signal: i8) -> Result<()> {
     Ok(())
 }
 
-fn migrate_schema(conn: &Connection) -> Result<()> {
-    let has_year: bool = conn.query_row(
+fn migrate_schema(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let has_year: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('play_history') WHERE name='year')",
         [],
         |r| r.get(0),
     )?;
     if !has_year {
-        conn.execute("ALTER TABLE play_history ADD COLUMN year INTEGER", [])?;
+        tx.execute("ALTER TABLE play_history ADD COLUMN year INTEGER", [])?;
     }
+    // v2 already keys deliveries by (history_id, provider) with unrestricted
+    // TEXT keys. Never rebuild it or rewrite retry state just to add a key.
+    if version < 3 {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS delivery_outstanding_idx
+            ON scrobble_delivery(provider) WHERE state != 'sent';
+            PRAGMA user_version = 3;",
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -274,18 +336,21 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(&path)
+        let mut conn = Connection::open(&path)
             .with_context(|| format!("opening activity at {}", path.display()))?;
-        conn.execute_batch(SCHEMA)?;
-        migrate_schema(&conn)?;
+        migrate_schema(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    fn reap_stale(&self) -> Result<()> {
         // Reap only stale attempts. Another Staramp window may have opened
         // this database while the playback owner is still checkpointing.
-        conn.execute(
+        self.conn.execute(
             "UPDATE play_history SET outcome='interrupted', ended_at=updated_at
              WHERE ended_at IS NULL AND updated_at < ?1",
             [crate::library::db::now_secs() - 15],
         )?;
-        Ok(Self { conn })
+        Ok(())
     }
 
     fn start(&self, item: &QueueItem, duration_ms: Option<i64>, now: i64) -> Result<i64> {
@@ -372,47 +437,45 @@ impl Store {
     }
 
     fn queue(&self, id: i64, provider: Provider) -> Result<()> {
+        // Old two-provider workers send *any* unfamiliar pending key to
+        // ListenBrainz. Keep staged star/LISTEN rows out of that dispatch
+        // path, including when an older window still shares this database.
+        let state = match provider {
+            Provider::Lastfm | Provider::Listenbrainz => "pending",
+            Provider::Starlisten => "queued",
+        };
         self.conn.execute(
             "INSERT OR IGNORE INTO scrobble_delivery(history_id,provider,state)
-             VALUES (?1,?2,'pending')",
-            params![id, provider.key()],
+             VALUES (?1,?2,?3)",
+            params![id, provider.key(), state],
         )?;
         Ok(())
     }
 
-    fn pending(&self, enabled: [bool; 2]) -> Result<Vec<Submission>> {
+    fn pending(&self, provider: Provider) -> Result<Vec<Submission>> {
         let now = crate::library::db::now_secs();
         let mut stmt = self.conn.prepare(
-            "SELECT h.id,d.provider,h.artist,h.title,h.album,h.album_artist,h.track_no,
+            "SELECT h.id,h.artist,h.title,h.album,h.album_artist,h.track_no,
                     h.duration_ms,h.started_at,d.attempts
              FROM scrobble_delivery d JOIN play_history h ON h.id=d.history_id
-             WHERE d.state IN ('pending','retry') AND d.next_retry_at<=?1
+             WHERE d.provider=?2 AND d.state IN ('pending','retry') AND d.next_retry_at<=?1
              ORDER BY h.started_at LIMIT 50",
         )?;
-        let rows = stmt.query_map([now], |r| {
-            let key: String = r.get(1)?;
-            let provider = if key == "lastfm" {
-                Provider::Lastfm
-            } else {
-                Provider::Listenbrainz
-            };
+        let rows = stmt.query_map(params![now, provider.key()], |r| {
             Ok(Submission {
                 id: r.get(0)?,
                 provider,
-                artist: r.get(2)?,
-                title: r.get(3)?,
-                album: r.get(4)?,
-                album_artist: r.get(5)?,
-                track_no: r.get::<_, Option<u32>>(6)?,
-                duration_secs: r.get::<_, Option<i64>>(7)?.map(|v| v / 1000),
-                started_at: r.get(8)?,
-                attempts: r.get(9)?,
+                artist: r.get(1)?,
+                title: r.get(2)?,
+                album: r.get(3)?,
+                album_artist: r.get(4)?,
+                track_no: r.get::<_, Option<u32>>(5)?,
+                duration_secs: r.get::<_, Option<i64>>(6)?.map(|v| v / 1000),
+                started_at: r.get(7)?,
+                attempts: r.get(8)?,
             })
         })?;
-        Ok(rows
-            .flatten()
-            .filter(|s| enabled[provider_index(s.provider)])
-            .collect())
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn delivered(&self, s: &Submission) -> Result<()> {
@@ -443,11 +506,16 @@ impl Store {
     }
 
     fn retry_all(&self) -> Result<()> {
-        self.conn.execute(
-            "UPDATE scrobble_delivery SET state='pending',next_retry_at=0,last_error=NULL
-             WHERE state IN ('retry','blocked')",
-            [],
-        )?;
+        for provider in Provider::ALL {
+            if provider == Provider::Starlisten {
+                continue;
+            }
+            self.conn.execute(
+                "UPDATE scrobble_delivery SET state='pending',next_retry_at=0,last_error=NULL
+                 WHERE provider=?1 AND state IN ('retry','blocked')",
+                [provider.key()],
+            )?;
+        }
         Ok(())
     }
 
@@ -476,14 +544,37 @@ impl Store {
         Ok(rows.flatten().collect())
     }
 
-    fn pending_count(&self) -> i64 {
-        self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM scrobble_delivery WHERE state!='sent'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0)
+    // Read all counts in one snapshot. Unknown destinations still count
+    // toward the historical total, but never belong to a known account.
+    fn provider_status(
+        &self,
+        enabled: Scrobble,
+        creds: &Credentials,
+    ) -> Result<(Vec<ProviderStatus>, i64)> {
+        let mut providers: Vec<_> = Provider::ALL
+            .into_iter()
+            .map(|provider| ProviderStatus {
+                provider,
+                enabled: enabled.enabled(provider),
+                configured: creds.configured(provider),
+                username: creds.username(provider).to_string(),
+                pending: 0,
+            })
+            .collect();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT provider,COUNT(*) FROM scrobble_delivery WHERE state!='sent' GROUP BY provider",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut total = 0;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            total += count;
+            if let Some(status) = providers.iter_mut().find(|s| s.provider.key() == key) {
+                status.pending = count;
+            }
+        }
+        Ok((providers, total))
     }
 }
 
@@ -549,6 +640,7 @@ pub struct ProviderStatus {
     pub enabled: bool,
     pub configured: bool,
     pub username: String,
+    pub pending: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -627,15 +719,17 @@ impl Handle {
         }
     }
 
-    pub fn spawn(lastfm: bool, listenbrainz: bool) -> Result<Self> {
+    pub fn spawn(enabled: Scrobble) -> Result<Self> {
         // Open synchronously so startup reports an unusable activity store.
         let store = Store::open()?;
+        store.reap_stale()?;
         let (tx, rx) = unbounded();
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        publish(&store, enabled, &snapshot);
         let published = Arc::clone(&snapshot);
         let worker = thread::Builder::new()
             .name("staramp-scrobbler".into())
-            .spawn(move || run(rx, store, [lastfm, listenbrainz], published))?;
+            .spawn(move || run(rx, store, enabled, published))?;
         Ok(Self {
             tx,
             snapshot,
@@ -724,8 +818,8 @@ struct Active {
     last: Instant,
     state: PlayState,
     local_play: bool,
-    queued: [bool; 2],
-    now_playing: [bool; 2],
+    queued: Scrobble,
+    now_playing: Scrobble,
     last_checkpoint: Instant,
 }
 
@@ -745,7 +839,7 @@ fn suppresses_start(suppressed: &mut Option<u64>, revision: u64, state: PlayStat
     }
 }
 
-fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mutex<Snapshot>>) {
+fn run(rx: Receiver<Message>, store: Store, mut enabled: Scrobble, out: Arc<Mutex<Snapshot>>) {
     // The worker starts before the window knows whether it is a mirror.
     // Even old, pending rows belong to the elected playback owner.
     let mut owns_playback = false;
@@ -766,7 +860,13 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mut
                 accrue(active.as_mut(), at);
                 owns_playback = owner;
                 if !owner {
-                    finish_active(&store, &mut active, "interrupted", false, [false; 2]);
+                    finish_active(
+                        &store,
+                        &mut active,
+                        "interrupted",
+                        false,
+                        Scrobble::default(),
+                    );
                 } else {
                     let suppress_start =
                         suppresses_start(&mut suppressed_revision, revision, state);
@@ -790,8 +890,8 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mut
                                         last: at,
                                         state,
                                         local_play: false,
-                                        queued: [false; 2],
-                                        now_playing: [false; 2],
+                                        queued: Scrobble::default(),
+                                        now_playing: Scrobble::default(),
                                         last_checkpoint: at,
                                     })
                                 }
@@ -826,7 +926,7 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mut
                 finish_active(&store, &mut active, "skipped", false, enabled);
             }
             Ok(Message::Enabled(p, on)) => {
-                enabled[provider_index(p)] = on;
+                enabled.set(p, on);
                 qualify(&store, active.as_mut(), enabled);
             }
             Ok(Message::Retry) => {
@@ -850,30 +950,37 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: [bool; 2], out: Arc<Mut
             publish(&store, enabled, &out);
             continue;
         }
-        if let Ok(pending) = store.pending(enabled) {
-            let creds = Credentials::load();
+        if let Ok(creds) = Credentials::load() {
             for provider in Provider::ALL {
-                let batch: Vec<&Submission> =
-                    pending.iter().filter(|s| s.provider == provider).collect();
-                if batch.is_empty() {
+                if !enabled.enabled(provider) {
                     continue;
                 }
-                if !creds.configured(provider) {
-                    for s in batch {
-                        let _ = store.failed(s, "authentication required", true);
-                    }
+                let Some(transport) = creds.transport(provider) else {
                     continue;
-                }
-                match submit_batch(provider, &batch, &creds) {
-                    Ok(()) => {
-                        for s in batch {
-                            let _ = store.delivered(s);
-                        }
-                    }
+                };
+                let batch = match store.pending(provider) {
+                    Ok(batch) if batch.is_empty() => continue,
+                    Ok(batch) => batch,
                     Err(e) => {
-                        for s in batch {
-                            let _ = store.failed(s, &e.message, e.permanent);
-                        }
+                        tracing::warn!(%provider, "cannot read pending scrobbles: {e}");
+                        continue;
+                    }
+                };
+                let result = if creds.configured(provider) {
+                    submit_batch(transport, &batch)
+                } else {
+                    Err(SubmitError {
+                        message: "authentication required".into(),
+                        permanent: true,
+                    })
+                };
+                for entry in &batch {
+                    let saved = match &result {
+                        Ok(()) => store.delivered(entry),
+                        Err(e) => store.failed(entry, &e.message, e.permanent),
+                    };
+                    if let Err(e) = saved {
+                        tracing::warn!(%provider, "cannot record scrobble result: {e}");
                     }
                 }
             }
@@ -894,7 +1001,7 @@ fn local_threshold(duration_ms: Option<i64>) -> i64 {
     duration_ms.map(|d| (d / 2).min(240_000)).unwrap_or(240_000)
 }
 
-fn qualify(store: &Store, active: Option<&mut Active>, enabled: [bool; 2]) {
+fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
     let Some(a) = active else { return };
     if !a.local_play && a.listened_ms >= local_threshold(a.duration_ms) {
         let ratio = a
@@ -921,9 +1028,8 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: [bool; 2]) {
             .is_some_and(|v| !v.trim().is_empty());
     if network_ok {
         for p in Provider::ALL {
-            let i = provider_index(p);
-            if enabled[i] && !a.queued[i] && store.queue(a.id, p).is_ok() {
-                a.queued[i] = true;
+            if enabled.enabled(p) && !a.queued.enabled(p) && store.queue(a.id, p).is_ok() {
+                a.queued.set(p, true);
             }
         }
     }
@@ -933,7 +1039,7 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: [bool; 2]) {
     }
 }
 
-fn announce_now_playing(active: &mut Active, enabled: [bool; 2]) {
+fn announce_now_playing(active: &mut Active, enabled: Scrobble) {
     let tagged = active
         .item
         .artist
@@ -947,12 +1053,19 @@ fn announce_now_playing(active: &mut Active, enabled: [bool; 2]) {
     if !tagged || active.state != PlayState::Playing {
         return;
     }
-    let creds = Credentials::load();
+    let Ok(creds) = Credentials::load() else {
+        return;
+    };
     for provider in Provider::ALL {
-        let i = provider_index(provider);
-        if enabled[i] && !active.now_playing[i] && creds.configured(provider) {
-            active.now_playing[i] = true;
-            if let Err(e) = submit_now_playing(&active.item, active.duration_ms, provider, &creds) {
+        if enabled.enabled(provider)
+            && !active.now_playing.enabled(provider)
+            && creds.configured(provider)
+        {
+            let Some(transport) = creds.transport(provider) else {
+                continue;
+            };
+            active.now_playing.set(provider, true);
+            if let Err(e) = submit_now_playing(&active.item, active.duration_ms, transport) {
                 tracing::debug!(provider = %provider, "now-playing update failed: {}", e.message);
             }
         }
@@ -964,7 +1077,7 @@ fn finish_active(
     active: &mut Option<Active>,
     outcome: &str,
     natural: bool,
-    enabled: [bool; 2],
+    enabled: Scrobble,
 ) {
     let Some(mut a) = active.take() else { return };
     if natural && !a.local_play {
@@ -992,33 +1105,20 @@ fn finish_active(
     );
 }
 
-fn publish(store: &Store, enabled: [bool; 2], out: &Arc<Mutex<Snapshot>>) {
-    let creds = Credentials::load();
-    let providers = Provider::ALL
-        .into_iter()
-        .map(|p| ProviderStatus {
-            provider: p,
-            enabled: enabled[provider_index(p)],
-            configured: creds.configured(p),
-            username: creds.username(p).to_string(),
-        })
-        .collect();
+fn publish(store: &Store, enabled: Scrobble, out: &Arc<Mutex<Snapshot>>) {
+    let creds = Credentials::load().unwrap_or_default();
+    let Ok((providers, pending)) = store.provider_status(enabled, &creds) else {
+        return;
+    };
     let snap = Snapshot {
         providers,
         // Five are visible at once; retain enough in the lightweight snapshot
         // for the History module to be useful as a scrollable recent log.
         recent: store.recent(100).unwrap_or_default(),
-        pending: store.pending_count(),
+        pending,
     };
     if let Ok(mut held) = out.lock() {
         *held = snap;
-    }
-}
-
-fn provider_index(p: Provider) -> usize {
-    match p {
-        Provider::Lastfm => 0,
-        Provider::Listenbrainz => 1,
     }
 }
 
@@ -1028,27 +1128,24 @@ struct SubmitError {
 }
 
 fn submit_batch(
-    provider: Provider,
-    batch: &[&Submission],
-    creds: &Credentials,
+    transport: Transport<'_>,
+    batch: &[Submission],
 ) -> std::result::Result<(), SubmitError> {
-    match provider {
-        Provider::Lastfm => lastfm_scrobble_batch(batch, &creds.lastfm),
-        Provider::Listenbrainz => listenbrainz_scrobble_batch(batch, &creds.listenbrainz),
+    match transport {
+        Transport::Lastfm(c) => lastfm_scrobble_batch(batch, c),
+        Transport::Listenbrainz(c) => listenbrainz_scrobble_batch(batch, c),
     }
 }
 
 fn submit_now_playing(
     item: &QueueItem,
     duration_ms: Option<i64>,
-    provider: Provider,
-    creds: &Credentials,
+    transport: Transport<'_>,
 ) -> std::result::Result<(), SubmitError> {
     let artist = item.artist.as_deref().unwrap_or_default();
     let title = item.title.as_deref().unwrap_or_default();
-    match provider {
-        Provider::Lastfm => {
-            let c = &creds.lastfm;
+    match transport {
+        Transport::Lastfm(c) => {
             let mut fields = vec![
                 ("api_key".into(), c.api_key.clone()),
                 ("artist".into(), artist.into()),
@@ -1070,7 +1167,7 @@ fn submit_now_playing(
             }
             lastfm_call(fields, &c.api_secret).map(|_| ())
         }
-        Provider::Listenbrainz => {
+        Transport::Listenbrainz(c) => {
             let payload = serde_json::json!({
                 "listen_type": "playing_now",
                 "payload": [{
@@ -1089,7 +1186,7 @@ fn submit_now_playing(
                     }
                 }]
             });
-            listenbrainz_call(&payload, &creds.listenbrainz)
+            listenbrainz_call(&payload, c)
         }
     }
 }
@@ -1147,7 +1244,7 @@ fn lastfm_call(
 }
 
 fn lastfm_scrobble_batch(
-    batch: &[&Submission],
+    batch: &[Submission],
     c: &LastfmCredentials,
 ) -> std::result::Result<(), SubmitError> {
     let mut f = vec![
@@ -1187,7 +1284,7 @@ fn lastfm_scrobble_batch(
 }
 
 fn listenbrainz_scrobble_batch(
-    batch: &[&Submission],
+    batch: &[Submission],
     c: &ListenbrainzCredentials,
 ) -> std::result::Result<(), SubmitError> {
     let listens: Vec<_> = batch
@@ -1306,7 +1403,7 @@ pub fn complete_lastfm(pending: &LastfmPending) -> Result<String> {
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    let mut creds = Credentials::load();
+    let mut creds = Credentials::load()?;
     creds.lastfm = LastfmCredentials {
         api_key: pending.api_key.clone(),
         api_secret: pending.api_secret.clone(),
@@ -1339,7 +1436,7 @@ pub fn authenticate_listenbrainz(token: String) -> Result<String> {
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    let mut creds = Credentials::load();
+    let mut creds = Credentials::load()?;
     creds.listenbrainz = ListenbrainzCredentials {
         token,
         username: username.clone(),
@@ -1362,16 +1459,22 @@ pub fn auth(provider: Provider) -> Result<()> {
             let token = prompt("ListenBrainz user token", true)?;
             authenticate_listenbrainz(token)?;
         }
+        Provider::Starlisten => {
+            let server = prompt("star/LISTEN HTTPS server", false)?;
+            let token = prompt("star/LISTEN device token", true)?;
+            starlisten::Credentials::check(&server, &token)?.save()?;
+        }
     }
     println!("{} authenticated", provider.label());
     Ok(())
 }
 
 pub fn logout(provider: Provider) -> Result<()> {
-    let mut creds = Credentials::load();
+    let mut creds = Credentials::load()?;
     match provider {
         Provider::Lastfm => creds.lastfm = LastfmCredentials::default(),
         Provider::Listenbrainz => creds.listenbrainz = ListenbrainzCredentials::default(),
+        Provider::Starlisten => creds.starlisten = starlisten::Credentials::default(),
     }
     creds.save()?;
     let path = crate::paths::config_file()?;
@@ -1387,19 +1490,21 @@ pub fn logout(provider: Provider) -> Result<()> {
 
 pub fn print_status() -> Result<()> {
     let cfg = crate::config::Config::load()?;
-    let creds = Credentials::load();
+    let creds = Credentials::load()?;
     let store = Store::open()?;
-    for p in Provider::ALL {
-        let enabled = match p {
-            Provider::Lastfm => cfg.scrobble.lastfm,
-            Provider::Listenbrainz => cfg.scrobble.listenbrainz,
-        };
-        let who = creds.username(p);
+    let (providers, pending) = store.provider_status(cfg.scrobble, &creds)?;
+    for status in providers {
+        let p = status.provider;
+        let who = status.username;
         println!(
-            "{:<12} {:<8} {}{}",
+            "{:<12} {:<8} {}{} · {} pending{}",
             p.label(),
-            if enabled { "enabled" } else { "disabled" },
-            if creds.configured(p) {
+            if status.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            if status.configured {
                 "authenticated"
             } else {
                 "not authenticated"
@@ -1408,29 +1513,33 @@ pub fn print_status() -> Result<()> {
                 String::new()
             } else {
                 format!(" as {who}")
+            },
+            status.pending,
+            if p == Provider::Starlisten {
+                " (queue only)"
+            } else {
+                ""
             }
         );
     }
-    println!("pending      {}", store.pending_count());
+    println!("pending      {pending}");
     Ok(())
 }
 
 pub fn print_snapshot() -> Result<()> {
     let cfg = crate::config::Config::load()?;
-    let creds = Credentials::load();
+    let creds = Credentials::load()?;
     let store = Store::open()?;
-    let providers: Vec<_> = Provider::ALL
-        .iter()
-        .map(|p| {
-            let enabled = match p {
-                Provider::Lastfm => cfg.scrobble.lastfm,
-                Provider::Listenbrainz => cfg.scrobble.listenbrainz,
-            };
+    let (statuses, pending) = store.provider_status(cfg.scrobble, &creds)?;
+    let providers: Vec<_> = statuses
+        .into_iter()
+        .map(|s| {
             serde_json::json!({
-                "name": p.label(),
-                "enabled": enabled,
-                "authenticated": creds.configured(*p),
-                "username": creds.username(*p),
+                "name": s.provider.label(),
+                "enabled": s.enabled,
+                "authenticated": s.configured,
+                "username": s.username,
+                "pending": s.pending,
             })
         })
         .collect();
@@ -1453,7 +1562,7 @@ pub fn print_snapshot() -> Result<()> {
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": crate::ipc::INTEGRATION_PROTOCOL,
             "providers": providers,
-            "pending": store.pending_count(),
+            "pending": pending,
             "recent": recent,
         })
     );
@@ -1467,9 +1576,69 @@ mod tests {
     mod eligibility;
 
     fn memory_store() -> Store {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_schema(&mut conn).unwrap();
         Store { conn }
+    }
+
+    #[test]
+    fn pending_is_limited_per_destination_and_never_guesses_a_provider() {
+        let store = memory_store();
+        let mut item = QueueItem::new(crate::playlist::uri::TrackUri::parse("test.flac"));
+        item.artist = Some("Artist".into());
+        item.title = Some("Title".into());
+        for i in 0..55 {
+            let id = store.start(&item, Some(180_000), i).unwrap();
+            store.queue(id, Provider::Lastfm).unwrap();
+        }
+        let id = store.start(&item, Some(180_000), 56).unwrap();
+        for p in Provider::ALL {
+            store.queue(id, p).unwrap();
+            store.queue(id, p).unwrap();
+        }
+        store
+            .conn
+            .execute(
+                "INSERT INTO scrobble_delivery(history_id,provider) VALUES (?1,'unknown')",
+                [id],
+            )
+            .unwrap();
+        store.retry_all().unwrap();
+        assert_eq!(store.pending(Provider::Lastfm).unwrap().len(), 50);
+        let batch = store.pending(Provider::Listenbrainz).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, id);
+        assert_eq!(batch[0].provider, Provider::Listenbrainz);
+        store.delivered(&batch[0]).unwrap();
+        assert!(store.pending(Provider::Listenbrainz).unwrap().is_empty());
+        let (providers, total) = store
+            .provider_status(Scrobble::default(), &Credentials::default())
+            .unwrap();
+        assert_eq!(total, 58);
+        assert_eq!(
+            providers.iter().map(|s| s.pending).collect::<Vec<_>>(),
+            [56, 0, 1]
+        );
+        // Even a legacy worker must not select a staged star/LISTEN row.
+        let legacy: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM scrobble_delivery
+            WHERE provider='starlisten' AND state IN ('pending','retry')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+    }
+
+    #[test]
+    fn malformed_credentials_cannot_be_overwritten_or_echoed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credentials.toml");
+        std::fs::write(&file, "[lastfm]\napi_key = private-value").unwrap();
+        let err = Credentials::read(&file).err().unwrap();
+        assert_eq!(format!("{err:#}"), "invalid credentials.toml");
     }
 
     #[test]

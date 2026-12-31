@@ -41,11 +41,12 @@ pub struct Config {
 }
 
 /// Network destinations. Local listening history is always enabled.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Scrobble {
     pub lastfm: bool,
     pub listenbrainz: bool,
+    pub starlisten: bool,
 }
 
 /// Opt-in publication to the locally running Discord desktop client.
@@ -576,6 +577,7 @@ fetch = true
 # only control network submission; authenticate with `staramp scrobble auth`.
 lastfm = false
 listenbrainz = false
+starlisten = false
 
 [discord]
 # Publish the current track to the local Discord desktop client. Create an

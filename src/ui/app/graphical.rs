@@ -62,6 +62,13 @@ fn provider_state(
         .iter()
         .find(|status| status.provider == provider)
     {
+        Some(status)
+            if status.configured
+                && status.enabled
+                && provider == crate::activity::Provider::Starlisten =>
+        {
+            ("Queue only", true)
+        }
         Some(status) if status.configured && status.enabled => ("Enabled", true),
         Some(status) if status.configured => ("Off", false),
         _ => ("Set up", false),
@@ -1568,22 +1575,15 @@ impl Rack<'_> {
                 action: "activity-body".into(),
             },
         );
-        let column = (w - 32) / 3;
-        for (i, (heading, status, enabled)) in [
-            ("LOCAL HISTORY", "Recording", true),
+        let column = (w - 32) / (Provider::ALL.len() as u16 + 1);
+        let local = ("LOCAL HISTORY".to_string(), ("Recording", true));
+        let providers = Provider::ALL.into_iter().map(|provider| {
             (
-                "LAST.FM",
-                provider_state(snap, Provider::Lastfm).0,
-                provider_state(snap, Provider::Lastfm).1,
-            ),
-            (
-                "LISTENBRAINZ",
-                provider_state(snap, Provider::Listenbrainz).0,
-                provider_state(snap, Provider::Listenbrainz).1,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
+                provider.label().to_ascii_uppercase(),
+                provider_state(snap, provider),
+            )
+        });
+        for (i, (heading, (status, enabled))) in std::iter::once(local).chain(providers).enumerate()
         {
             let x = 16 + i as u16 * column;
             let active_ink = self.spectrum_ink(8, &c.accent);
@@ -1591,7 +1591,7 @@ impl Rack<'_> {
                 &mut s,
                 R::new(x, 42, column - 10, 18),
                 heading,
-                &self.spectrum_ink([10, 8, 0][i], &c.dim),
+                &self.spectrum_ink(10usize.saturating_sub(i * 3), &c.dim),
                 9,
                 true,
             );
@@ -4776,6 +4776,7 @@ impl App {
             "LOCAL HISTORY",
             "LAST.FM",
             "LISTENBRAINZ",
+            "STAR/LISTEN",
             "LISTENED",
             "TRACK / ARTIST",
             "DELIVERY",
@@ -4794,12 +4795,14 @@ impl App {
                         configured: true,
                         enabled: true,
                         username: "fixture".into(),
+                        pending: 0,
                     },
                     ProviderStatus {
                         provider: Provider::Listenbrainz,
                         configured: true,
                         enabled: false,
                         username: "fixture".into(),
+                        pending: 0,
                     },
                 ],
                 recent: (0..10)

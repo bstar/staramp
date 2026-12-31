@@ -561,10 +561,8 @@ fn handle_with_activity(
         }
         "set-scrobble" => {
             let mut args = rest.unwrap_or("").split_whitespace();
-            let provider = match args.next() {
-                Some("lastfm") => crate::activity::Provider::Lastfm,
-                Some("listenbrainz") => crate::activity::Provider::Listenbrainz,
-                _ => return "error: set-scrobble needs `lastfm` or `listenbrainz`".into(),
+            let Some(provider) = args.next().and_then(crate::activity::Provider::from_key) else {
+                return "error: set-scrobble needs lastfm, listenbrainz or starlisten".into();
             };
             let on = match args.next() {
                 Some("on" | "true" | "1" | "yes") => true,
@@ -1279,6 +1277,28 @@ mod tests {
             .read_line(&mut reply)
             .unwrap();
         reply.trim_end().to_string()
+    }
+
+    #[test]
+    fn session_supports_all_and_only_known_scrobblers() {
+        let player = Player::detached();
+        let view = crate::view::shared();
+        let activity = crate::activity::Handle::inactive();
+        let control = activity.control();
+        let request = |args: &str| {
+            handle_with_activity(
+                &player,
+                &view,
+                Some(&control),
+                &format!("set-scrobble {args}"),
+            )
+        };
+        for key in ["lastfm", "listenbrainz", "starlisten"] {
+            assert_eq!(request(&format!("{key} on")), "ok");
+            assert_eq!(request(&format!("{key} off")), "ok");
+        }
+        assert!(request("other on").starts_with("error:"));
+        assert!(request("starlisten sometimes").starts_with("error:"));
     }
 
     /// A setter that does not understand a request must say so.

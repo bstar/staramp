@@ -166,12 +166,14 @@ mod tests {
                     provider: Provider::Lastfm,
                     enabled: false,
                     configured: false,
+                    pending: 0,
                     username: String::new(),
                 },
                 ProviderStatus {
                     provider: Provider::Listenbrainz,
                     enabled: false,
                     configured: true,
+                    pending: 0,
                     username: "listener".into(),
                 },
             ],
@@ -187,6 +189,7 @@ mod tests {
                 provider: Provider::Lastfm,
                 enabled: true,
                 configured: false,
+                pending: 0,
                 username: String::new(),
             }],
             ..Snapshot::default()

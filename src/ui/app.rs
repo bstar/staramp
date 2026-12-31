@@ -245,11 +245,11 @@ enum Setting {
     SaveOverwrite,
     SaveAsNew,
     SaveCancel,
-    Lastfm,
-    Listenbrainz,
+    Scrobble(crate::activity::Provider),
     RetryScrobbles,
     AuthLastfm,
     AuthListenbrainz,
+    AuthStarlisten,
     DiscordPresence,
 }
 
@@ -439,8 +439,7 @@ struct Remembered {
     show_equalizer: bool,
     show_playlist: bool,
     show_scrobbler: bool,
-    lastfm: bool,
-    listenbrainz: bool,
+    scrobble: crate::config::Scrobble,
     discord_presence: bool,
     vis_mode: String,
     bar_width: u16,
@@ -476,8 +475,7 @@ impl Remembered {
             show_equalizer: cfg.ui.show_equalizer,
             show_playlist: cfg.ui.show_playlist,
             show_scrobbler: cfg.ui.show_scrobbler,
-            lastfm: cfg.scrobble.lastfm,
-            listenbrainz: cfg.scrobble.listenbrainz,
+            scrobble: cfg.scrobble,
             discord_presence: cfg.discord.enabled,
             vis_mode: cfg.vis.mode.clone(),
             bar_width: cfg.vis.bar_width,
@@ -809,8 +807,8 @@ fn track_line(artist: Option<&str>, title: Option<&str>, album: Option<&str>) ->
 /// Keeping these reads here makes the independence executable: neither may
 /// ever be derived from `ui.show_*`, which says only how the window is laid
 /// out.
-fn network_scrobblers(cfg: &crate::config::Config) -> [bool; 2] {
-    [cfg.scrobble.lastfm, cfg.scrobble.listenbrainz]
+fn network_scrobblers(cfg: &crate::config::Config) -> crate::config::Scrobble {
+    cfg.scrobble
 }
 
 fn equalizer_enabled(cfg: &crate::config::Config) -> bool {
@@ -1110,16 +1108,21 @@ mod tests {
         cfg.ui.show_scrobbler = false;
         cfg.scrobble.lastfm = true;
         cfg.scrobble.listenbrainz = true;
+        cfg.scrobble.starlisten = true;
         cfg.ui.show_equalizer = false;
         cfg.eq.enabled = true;
 
-        assert_eq!(network_scrobblers(&cfg), [true, true]);
+        assert!(crate::activity::Provider::ALL
+            .into_iter()
+            .all(|p| network_scrobblers(&cfg).enabled(p)));
         assert!(equalizer_enabled(&cfg));
 
         // Showing either panel changes presentation only.
         cfg.ui.show_scrobbler = true;
         cfg.ui.show_equalizer = true;
-        assert_eq!(network_scrobblers(&cfg), [true, true]);
+        assert!(crate::activity::Provider::ALL
+            .into_iter()
+            .all(|p| network_scrobblers(&cfg).enabled(p)));
         assert!(equalizer_enabled(&cfg));
     }
 
@@ -1829,6 +1832,25 @@ enum AuthInput {
         last_try: Instant,
     },
     Listenbrainz(String),
+    StarlistenServer(String),
+    StarlistenToken {
+        server: String,
+        value: String,
+    },
+    CheckingStarlisten(std::sync::mpsc::Receiver<Result<crate::activity::starlisten::Credentials>>),
+}
+
+impl AuthInput {
+    fn field(&mut self) -> Option<&mut String> {
+        match self {
+            Self::LastfmKey(value)
+            | Self::Listenbrainz(value)
+            | Self::StarlistenServer(value)
+            | Self::StarlistenToken { value, .. }
+            | Self::LastfmSecret { value, .. } => Some(value),
+            Self::LastfmApproval { .. } | Self::CheckingStarlisten(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2747,6 +2769,30 @@ impl App {
                         }
                     }
                 }
+                AuthInput::StarlistenServer(server) => {
+                    match crate::activity::starlisten::origin(&server) {
+                        Ok(server) => {
+                            self.edit.auth = Some(AuthInput::StarlistenToken {
+                                server,
+                                value: String::new(),
+                            })
+                        }
+                        Err(e) => {
+                            self.edit.auth = Some(AuthInput::StarlistenServer(server));
+                            self.note(e.to_string());
+                        }
+                    }
+                }
+                AuthInput::StarlistenToken { server, value } => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.edit.auth = Some(AuthInput::CheckingStarlisten(rx));
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::activity::starlisten::Credentials::check(
+                            &server, &value,
+                        ));
+                    });
+                }
+                checking @ AuthInput::CheckingStarlisten(_) => self.edit.auth = Some(checking),
                 AuthInput::Listenbrainz(token) => {
                     match crate::activity::authenticate_listenbrainz(token.clone()) {
                         Ok(username) => {
@@ -2766,12 +2812,7 @@ impl App {
             }
             return true;
         }
-        let text = match self.edit.auth.as_mut() {
-            Some(AuthInput::LastfmKey(text) | AuthInput::Listenbrainz(text)) => Some(text),
-            Some(AuthInput::LastfmSecret { value, .. }) => Some(value),
-            Some(AuthInput::LastfmApproval { .. }) | None => None,
-        };
-        let Some(text) = text else {
+        let Some(text) = self.edit.auth.as_mut().and_then(AuthInput::field) else {
             return true;
         };
         match k.code {
@@ -2786,16 +2827,30 @@ impl App {
     }
 
     fn auth_paste(&mut self, pasted: &str) -> bool {
-        let text = match self.edit.auth.as_mut() {
-            Some(AuthInput::LastfmKey(text) | AuthInput::Listenbrainz(text)) => text,
-            Some(AuthInput::LastfmSecret { value, .. }) => value,
-            _ => return false,
+        let Some(auth) = self.edit.auth.as_mut() else {
+            return false;
         };
-        text.push_str(pasted.trim());
+        if let Some(text) = auth.field() {
+            text.push_str(pasted.trim());
+        }
         true
     }
 
     fn poll_auth(&mut self) {
+        if let Some(AuthInput::CheckingStarlisten(rx)) = &self.edit.auth {
+            let checked = match rx.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => Err(anyhow::anyhow!("connection check interrupted")),
+            };
+            // Cancelling the overlay drops the receiver before any local write.
+            self.edit.auth = None;
+            match checked.and_then(|credentials| credentials.save()) {
+                Ok(()) => self.note("star/LISTEN connected · enable queueing in Activity".into()),
+                Err(e) => self.note(format!("star/LISTEN: {e}")),
+            }
+            return;
+        }
         let pending = match self.edit.auth.as_mut() {
             Some(AuthInput::LastfmApproval { pending, last_try })
                 if last_try.elapsed() >= Duration::from_secs(5) =>
@@ -3230,11 +3285,10 @@ impl App {
 
         // Provider switches control submission; the history panel is merely a
         // view and may stay closed for the whole session.
-        let [lastfm, listenbrainz] = network_scrobblers(cfg);
         let activity = if reviewing {
             crate::activity::Handle::inactive()
         } else {
-            crate::activity::Handle::spawn(lastfm, listenbrainz)?
+            crate::activity::Handle::spawn(network_scrobblers(cfg))?
         };
 
         // Desktop integration is best-effort: no session bus means no MPRIS,
@@ -4597,6 +4651,10 @@ impl App {
         let (shuffle, repeat) = (q.shuffled(), q.repeat().to_string().to_lowercase());
         drop(q);
         let (eq_preamp, eq_gains) = self.eq.legacy_values();
+        let mut scrobble = self.saving.saved.scrobble;
+        for status in self.activity.snapshot().providers {
+            scrobble.set(status.provider, status.enabled);
+        }
         Remembered {
             theme: self.look.ids[self.look.index].clone(),
             volume: self.player.volume(),
@@ -4607,22 +4665,7 @@ impl App {
             show_equalizer: self.panels.eq,
             show_playlist: self.panels.playlist,
             show_scrobbler: self.panels.history,
-            lastfm: self
-                .activity
-                .snapshot()
-                .providers
-                .iter()
-                .find(|p| p.provider == crate::activity::Provider::Lastfm)
-                .map(|p| p.enabled)
-                .unwrap_or(false),
-            listenbrainz: self
-                .activity
-                .snapshot()
-                .providers
-                .iter()
-                .find(|p| p.provider == crate::activity::Provider::Listenbrainz)
-                .map(|p| p.enabled)
-                .unwrap_or(false),
+            scrobble,
             discord_presence: self.discord.snapshot().enabled,
             vis_mode: self.vis.mode.name().to_string(),
             bar_width: self.vis.bars.width,
@@ -4706,11 +4749,11 @@ impl App {
         if now.show_scrobbler != was.show_scrobbler {
             set("ui", "show_scrobbler", Value::Bool(now.show_scrobbler));
         }
-        if now.lastfm != was.lastfm {
-            set("scrobble", "lastfm", Value::Bool(now.lastfm));
-        }
-        if now.listenbrainz != was.listenbrainz {
-            set("scrobble", "listenbrainz", Value::Bool(now.listenbrainz));
+        for provider in crate::activity::Provider::ALL {
+            let enabled = now.scrobble.enabled(provider);
+            if enabled != was.scrobble.enabled(provider) {
+                set("scrobble", provider.key(), Value::Bool(enabled));
+            }
         }
         if now.discord_presence != was.discord_presence {
             set("discord", "enabled", Value::Bool(now.discord_presence));
@@ -8611,6 +8654,27 @@ impl App {
                     "enter retry \u{b7} esc cancel",
                     vec![settings::Row::setting("authorization", &pending.url)],
                 ),
+                AuthInput::StarlistenServer(value) => (
+                    "STAR/LISTEN",
+                    "enter HTTPS server address · enter next · esc cancel",
+                    "enter next · esc cancel",
+                    vec![settings::Row::setting("server", format!("{value}▂"))],
+                ),
+                AuthInput::StarlistenToken { value, .. } => (
+                    "STAR/LISTEN",
+                    "paste device token · enter test write access · esc cancel",
+                    "enter test and save · esc cancel",
+                    vec![settings::Row::setting(
+                        "token",
+                        format!("{}▂", "•".repeat(value.chars().count())),
+                    )],
+                ),
+                AuthInput::CheckingStarlisten(_) => (
+                    "STAR/LISTEN",
+                    "checking write access…",
+                    "esc cancel",
+                    vec![settings::Row::action("checking HTTPS connection…")],
+                ),
                 AuthInput::Listenbrainz(value) => (
                     "LISTENBRAINZ",
                     "paste your user token · enter authenticate · esc cancel",
@@ -9409,24 +9473,24 @@ impl App {
                 let snap = self.activity.snapshot();
                 let discord = self.discord.snapshot();
                 let mut rows = Vec::new();
-                if let Some(provider) = snap
+                for status in snap
                     .providers
                     .iter()
-                    .find(|p| p.provider == crate::activity::Provider::Lastfm && p.configured)
+                    .filter(|s| s.configured || s.enabled || s.pending > 0)
                 {
+                    let label = if status.provider == crate::activity::Provider::Starlisten {
+                        "star/LISTEN queue"
+                    } else {
+                        status.provider.label()
+                    };
+                    let value = if status.pending > 0 {
+                        format!("{} · {} pending", on_off(status.enabled), status.pending)
+                    } else {
+                        on_off(status.enabled).to_string()
+                    };
                     rows.push((
-                        Row::setting("Last.fm", on_off(provider.enabled)),
-                        Setting::Lastfm,
-                    ));
-                }
-                if let Some(provider) = snap
-                    .providers
-                    .iter()
-                    .find(|p| p.provider == crate::activity::Provider::Listenbrainz && p.configured)
-                {
-                    rows.push((
-                        Row::setting("ListenBrainz", on_off(provider.enabled)),
-                        Setting::Listenbrainz,
+                        Row::setting(label, value),
+                        Setting::Scrobble(status.provider),
                     ));
                 }
                 let discord_state = if !discord.configured {
@@ -9453,6 +9517,10 @@ impl App {
                     (
                         Row::action("authenticate ListenBrainz…"),
                         Setting::AuthListenbrainz,
+                    ),
+                    (
+                        Row::action("connect star/LISTEN (queue only)…"),
+                        Setting::AuthStarlisten,
                     ),
                 ]);
                 ("listening activity and scrobbling".into(), rows)
@@ -10600,8 +10668,7 @@ impl App {
                     .min(self.eq.active().stages.len().saturating_sub(1));
                 self.finish_eq_edit();
             }
-            Setting::Lastfm => self.toggle_scrobbler(crate::activity::Provider::Lastfm),
-            Setting::Listenbrainz => self.toggle_scrobbler(crate::activity::Provider::Listenbrainz),
+            Setting::Scrobble(provider) => self.toggle_scrobbler(provider),
             Setting::DiscordPresence => {
                 let status = self.discord.snapshot();
                 if !status.configured {
@@ -10624,6 +10691,10 @@ impl App {
             Setting::AuthLastfm => {
                 self.over.settings = None;
                 self.edit.auth = Some(AuthInput::LastfmKey(String::new()));
+            }
+            Setting::AuthStarlisten => {
+                self.over.settings = None;
+                self.edit.auth = Some(AuthInput::StarlistenServer(String::new()));
             }
             Setting::AuthListenbrainz => {
                 self.over.settings = None;

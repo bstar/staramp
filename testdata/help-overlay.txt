@@ -266,7 +266,7 @@ h fg Some(Rgb(73, 186, 200)) bg Some(Rgb(27, 27, 27)) mods BOLD
   ║  Set SSH audio compatibility                                                                 ║  
   ║  Manage equalizer profiles                                                                   ║  
   ║  Open panel settings                                                         Click Settings  ║  
-  ║  Configure Last.fm and ListenBrainz                                                          ║  
+  ║  Configure Activity providers                                                                ║  
   ║  Create a Gravity Queue                                                       Click Gravity  ║  
   ║  Open track actions                                                       Right-click track  ║  
   ║  Switch graphical and terminal presentation                                              F9  ║  

@@ -31,6 +31,14 @@ struct Expected {
     outcome: String,
 }
 
+fn all_enabled() -> Scrobble {
+    let mut enabled = Scrobble::default();
+    for p in Provider::ALL {
+        enabled.set(p, true);
+    }
+    enabled
+}
+
 fn require_isolation() {
     // The worker also handles now playing and delivery. Never run it with
     // the listener's provider credentials, even if invoked by hand.
@@ -84,7 +92,7 @@ fn only_the_owner_can_drain_pending_or_queue_a_listen() {
         }
         drop(tx);
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
-        run(rx, store, [true; 2], snapshot.clone());
+        run(rx, store, all_enabled(), snapshot.clone());
         Arc::into_inner(snapshot)
             .unwrap()
             .into_inner()
@@ -123,7 +131,8 @@ fn only_the_owner_can_drain_pending_or_queue_a_listen() {
         );
         assert_eq!(rows.len(), 1 + usize::from(owner));
         let old = rows.last().unwrap();
-        assert_eq!(old.deliveries, 2);
+        assert_eq!(old.deliveries, Provider::ALL.len() as i64);
+        // The two live transports block without credentials. star/LISTEN stays queued.
         assert_eq!(old.errors, if owner { 2 } else { 0 });
     }
 
@@ -180,7 +189,7 @@ fn replay(case: &Case, final_state: PlayState) -> Vec<Recent> {
     drop(control);
 
     let snapshot = Arc::new(Mutex::new(Snapshot::default()));
-    run(rx, memory_store(), [true; 2], snapshot.clone());
+    run(rx, memory_store(), all_enabled(), snapshot.clone());
     Arc::into_inner(snapshot)
         .unwrap()
         .into_inner()

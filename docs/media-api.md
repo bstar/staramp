@@ -5,11 +5,60 @@ and control work independently of star/LISTEN. The playback owner alone tracks
 listening time. Reading bytes, observing a session or sending a command never
 submits a listen.
 
-This is a client contract and a loopback mock. Running star/AMP does not
-start a network service. The mock uses synthetic data and an explicit control
-clock. It never opens the index, an audio device, SSH, or provider credentials.
+Hosting is off by default. The opt-in HTTPS server implements the library
+and queue routes below. The loopback mock also demonstrates the planned
+device, streaming and player session routes with synthetic data and a fixed
+clock. Neither starts a player or opens provider credentials.
 
-## Try it
+## Serve a local index
+
+Use the account that ran `staramp scan` and the same configured library
+root. Supply a PEM certificate chain trusted by the client and valid for
+the address or DNS name it uses. Keep the PEM private key and a dedicated
+random token in owner-only files outside the music directory. The example uses
+an existing certificate and a fresh token file in a private directory.
+
+```sh
+umask 077
+openssl rand -hex 32 > media.token
+staramp serve --cert chain.pem --key host.key --token-file media.token
+```
+
+`serve` (alias `headless`) listens on `127.0.0.1:8765` by default. For LAN
+access add `--bind 192.168.1.20:8765` using the host's own private IP.
+Only loopback, RFC 1918 IPv4 and IPv6 unique local addresses are accepted
+for both listener and peer. Keep the port on the trusted network. The
+server prints its listening address. Port zero chooses a free port.
+Stop with Ctrl-C. SSH sessions continue independently.
+
+This initial host accepts one manually provisioned credential for browsing
+and editing a temporary queue. Give it to one trusted client through a
+secure channel. Use 32–128 base64url characters without padding or a hex
+token. Restart with a fresh token to rotate access. Device pairing, separate
+grants, audio streams and control of playback sessions are still mock-only.
+
+The server opens the permanent SQLite index read-only. Run `staramp scan`
+separately to refresh it. While a scan writes batches, clients see the last
+completed snapshot. Repeat an interrupted scan before starting the server.
+An unchanged rescan keeps resource IDs and invalidates paging cursors.
+File identity changes can give a replacement track a new ID. A missing tag
+or text matching the scanner's filename fallback gets a neutral label,
+even when a real tag happens to match that fallback.
+
+Run the isolated live test with OpenSSL on PATH and the pinned dev shell.
+It scans disposable silent tracks, verifies a temporary certificate and
+checks the API without a display or audio device.
+
+```sh
+nix develop --offline -c cargo build --locked --offline
+nix develop --offline -c python3 scripts/test-headless.py
+```
+
+To also run the [SSH PCM client](ssh-audio.md) while serving, add
+`--ssh-host HOST --ssh-config FILE` with an SSH connection back to this
+machine as the same user. The client and host share temporary files.
+
+## Try the mock
 
 From the repository root on Linux, run the self-contained HTTP client test
 or start a fresh mock for an interactive client.
@@ -91,8 +140,24 @@ alone grants no access.
 {"id":"t_j8M","title":"First Star","artist":"East Pier","album_id":"a_X7p","duration_ms":3000}
 ```
 
-The live library will extend this subset with artist browsing, search and
-artwork retrieval. The mock exercises album and track resolution only.
+The live server adds these routes. Lists use the same paging rules as
+albums. Follow cursors on the same route with the same search term.
+
+| Route | Result |
+| --- | --- |
+| `GET /artists` | Page of artists with `id` and `name` |
+| `GET /artists/{id}` | Artist plus `album_ids` |
+| `GET /search?q=first+star` | Page of track objects matching a case-insensitive substring of title, album or artist, up to 256 query bytes |
+| `GET /artwork/{artwork_id}` | PNG up to 1024 pixels per side from an indexed folder cover or first track's embedded picture. Missing or unreadable art returns 404 |
+| `GET /queue` | Initially `{"revision":1,"queue":[]}` |
+| `PUT /queue` | Replace the queue with an `application/json` object of the same shape, using the current revision and ordered track IDs. Limit 16 KiB |
+
+Replacing the queue returns its new contents and increments the revision.
+An empty array clears it. A stale revision returns 409 and any unknown
+track returns 404 without applying a partial change. A rescan removes
+missing tracks and increments the revision if the queue changed. This
+queue lasts until the host exits. Editing it never starts playback, edits
+the desktop or SSH queue, or records a listen.
 
 ### Stream
 

@@ -23,7 +23,7 @@ grouped by what you are trying to do.
 - [Gravity Queue](gravity-queue.md): journeys, artist lists and library timelines. Experimental.
 - [Reviewing new music](importing.md): the staging inbox and imports.
 - [A library on another machine](remote.md): playing over SSH.
-- [Private media API v1](media-api.md) covers the loopback mock, example responses and fixture client.
+- [Private media API v1](media-api.md) covers headless HTTPS hosting, the loopback mock and fixture clients.
 - [Several terminals, one session](sessions.md): how windows share playback.
 - [On the command line](cli.md): scanning, querying, diagnostics, and `staramp ctl`.
 - [Embedding the player](embed.md): the versioned stdio player used by terminal hosts.

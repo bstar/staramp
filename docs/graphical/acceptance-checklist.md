@@ -142,9 +142,11 @@ Embed applicability is defined separately in the matrix, not by this standalone 
 - [ ] `SaveOverwrite` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `SaveAsNew` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `SaveCancel` — faithful / experimental / keyboard / mouse / state preservation
-- [ ] `Lastfm` — faithful / experimental / keyboard / mouse / state preservation
-- [ ] `Listenbrainz` — faithful / experimental / keyboard / mouse / state preservation
+- [ ] `Scrobble(Lastfm)` — faithful / experimental / keyboard / mouse / state preservation
+- [ ] `Scrobble(Listenbrainz)` — faithful / experimental / keyboard / mouse / state preservation
+- [ ] `Scrobble(Starlisten)` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `RetryScrobbles` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `AuthLastfm` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `AuthListenbrainz` — faithful / experimental / keyboard / mouse / state preservation
+- [ ] `AuthStarlisten` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `DiscordPresence` — faithful / experimental / keyboard / mouse / state preservation

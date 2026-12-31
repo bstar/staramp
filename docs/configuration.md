@@ -60,6 +60,7 @@ All of these are off until you turn them on.
 | `[art] fetch` | look covers up on the Cover Art Archive when the files have none |
 | `[art] viewer` | optional image-viewer argv list; the full-resolution image path is appended |
 | `[scrobble] lastfm` / `listenbrainz` | submit eligible tagged listens to that provider. See [Listening](listening.md) |
+| `[scrobble] starlisten` | keep eligible listens in the [local star/LISTEN queue](listening.md#starlisten-queue). Defaults to false |
 | `[discord] enabled` / `client_id` | publish the playing track to Discord Rich Presence. See [Listening](listening.md#discord-rich-presence) |
 | `[journey]` | Gravity Queue defaults: preset, intensity, artist spacing and variety, minimum match, seed. See [Gravity Queue](gravity-queue.md) |
 
@@ -101,7 +102,7 @@ up, moved, or deleted by moving one folder:
 ```
 ~/.local/staramp/
 ├── config.toml        your settings
-├── credentials.toml   Last.fm/ListenBrainz secrets (0600)
+├── credentials.toml   provider credentials (0600)
 ├── session.toml       what was playing, for the resume offer
 ├── index.sqlite       the library index, and the sonic analysis. Rebuildable
 ├── imports.sqlite     the staging inbox's index. Rebuildable

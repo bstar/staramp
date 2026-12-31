@@ -1,7 +1,7 @@
 # Listening history, scrobbling and Discord
 
-Local history is always on and needs nothing. Last.fm, ListenBrainz and
-Discord are separate, optional, and off until you turn each one on.
+Local history is always on and needs nothing. Last.fm, ListenBrainz,
+the star/LISTEN queue and Discord are independent and off by default.
 
 ## Local listening history
 
@@ -52,6 +52,25 @@ staramp scrobble logout lastfm
 
 Last.fm wants an API key and shared secret from your own Last.fm API
 application. ListenBrainz wants the user token from your profile.
+
+### star/LISTEN queue
+
+This build stores eligible listens locally for star/LISTEN. Uploads and
+now-playing updates are unavailable. Last.fm and ListenBrainz continue
+to submit independently.
+
+Choose **connect star/LISTEN (queue only)** in Activity settings or run
+`staramp scrobble auth starlisten`. Enter the HTTPS server address without
+a path, then paste the device token at the masked prompt. The player checks
+write access before saving the server, device identity and token together in
+`credentials.toml`. Connecting leaves the enable switch unchanged.
+
+Turn on **star/LISTEN queue** in Activity settings or set `starlisten = true`
+under `[scrobble]`. The default is off. Upgrading does not import past plays.
+`staramp scrobble status` and `staramp scrobble snapshot` show outstanding
+counts for each provider and the combined total. Use
+`staramp scrobble logout starlisten` to clear the credentials and disable
+the saved switch. Queued rows stay in the activity database.
 
 ### What gets submitted
 

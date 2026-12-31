@@ -9,8 +9,9 @@ use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{json, Value};
 
-use super::catalog::{Host, Queue};
+use super::catalog::Host;
 use super::devices::{Grant, Registry};
+use super::session;
 use super::Connection;
 
 pub(super) struct Access {
@@ -85,20 +86,24 @@ impl Access {
             if session.is_empty() || session.contains('/') {
                 return Err(MISSING);
             }
-            if caller.session(&self.instance).as_deref() != Some(session) {
+            let owner = if caller.session(&self.instance).as_deref() == Some(session) {
+                caller.id
+            } else {
                 if !remote {
                     return Err(FORBIDDEN);
                 }
-                if !registry
+                registry
                     .list()
                     .map_err(|_| UNAVAILABLE)?
-                    .iter()
-                    .any(|device| device.session(&self.instance).as_deref() == Some(session))
-                {
-                    return Err(MISSING);
-                }
-            }
-            return Ok(AccessTo::Session);
+                    .into_iter()
+                    .find(|device| device.session(&self.instance).as_deref() == Some(session))
+                    .ok_or(MISSING)?
+                    .id
+            };
+            return Ok(AccessTo::Session {
+                owner,
+                id: session.to_owned(),
+            });
         }
         caller
             .allows(Grant::Library)
@@ -112,7 +117,7 @@ enum AccessTo {
     Devices(Value),
     Queue(String),
     Stream,
-    Session,
+    Session { owner: String, id: String },
 }
 
 #[derive(serde::Deserialize)]
@@ -129,6 +134,15 @@ const UNAUTHORIZED: Failure = (401, "unauthorized");
 const UNAVAILABLE: Failure = (503, "unavailable");
 const MISSING: Failure = (404, "not_found");
 const PAGE: Failure = (400, "bad_page");
+const BAD_CONTROL: Failure = (400, "bad_control");
+
+fn session_error(error: session::Error) -> Failure {
+    match error {
+        session::Error::Stale => (409, "stale_revision"),
+        session::Error::BadControl => BAD_CONTROL,
+        session::Error::MissingTrack => MISSING,
+    }
+}
 
 fn response(status: u16, mime: &'static str, data: Vec<u8>) -> Reply {
     Response::builder()
@@ -178,7 +192,10 @@ async fn dispatch(
             .ok_or(UNAUTHORIZED)?;
         Some(blake3::hash(token))
     };
-    let payload = if pairing || (parts.method == Method::PUT && path == "/v1/queue") {
+    let control = parts.method == Method::POST
+        && path.starts_with("/v1/sessions/")
+        && path.ends_with("/control");
+    let payload = if pairing || control || (parts.method == Method::PUT && path == "/v1/queue") {
         let mime = parts
             .headers
             .get(CONTENT_TYPE)
@@ -224,50 +241,42 @@ async fn dispatch(
         if !paged && !query.is_empty() {
             return Err(INVALID);
         }
-        let owner = match access {
-            AccessTo::Devices(result) => return Ok(json_response(200, result)),
+        if let AccessTo::Devices(result) = access {
+            return Ok(json_response(200, result));
+        }
+        let mut host = host.lock().map_err(|_| UNAVAILABLE)?;
+        let catalog = host.snapshot().map_err(|_| UNAVAILABLE)?;
+        match access {
             AccessTo::Stream => {
+                drop(host);
                 let id = path.strip_prefix("/v1/streams/").ok_or(MISSING)?;
-                let catalog = host
-                    .lock()
-                    .map_err(|_| UNAVAILABLE)?
-                    .snapshot()
-                    .map_err(|_| UNAVAILABLE)?;
                 let source = &catalog.tracks.get(id).ok_or(MISSING)?.source;
                 return stream::serve(source, id, &parts.headers, permit, pending);
             }
-            AccessTo::Session => return Err((501, "not_implemented")),
+            AccessTo::Session { owner, id } => {
+                let current = host.session(&owner);
+                if parts.method == Method::POST {
+                    let command = serde_json::from_slice(&payload?).map_err(|e| {
+                        if e.is_data() {
+                            BAD_CONTROL
+                        } else {
+                            INVALID
+                        }
+                    })?;
+                    current.control(command, &catalog).map_err(session_error)?;
+                }
+                return Ok(json_response(200, current.snapshot(&id, &owner)));
+            }
             AccessTo::Queue(owner) if matches!(parts.method, Method::GET | Method::PUT) => {
-                Some(owner)
+                let current = host.session(&owner);
+                if parts.method == Method::PUT {
+                    let queue = serde_json::from_slice(&payload?).map_err(|_| INVALID)?;
+                    current.replace(queue, &catalog).map_err(session_error)?;
+                }
+                return Ok(json_response(200, current.queue()));
             }
-            AccessTo::Library if parts.method == Method::GET => None,
+            AccessTo::Library if parts.method == Method::GET => {}
             _ => return Err(MISSING),
-        };
-        let mut host = host.lock().map_err(|_| UNAVAILABLE)?;
-        let catalog = host.snapshot().map_err(|_| UNAVAILABLE)?;
-        if let Some(owner) = owner {
-            let current = host.queues.entry(owner).or_insert_with(|| Queue {
-                revision: 1,
-                queue: Vec::new(),
-            });
-            if parts.method == Method::PUT {
-                let queue: Queue = serde_json::from_slice(&payload?).map_err(|_| INVALID)?;
-                if queue.revision != current.revision {
-                    return Err((409, "stale_revision"));
-                }
-                if queue
-                    .queue
-                    .iter()
-                    .any(|id| !catalog.tracks.contains_key(id))
-                {
-                    return Err(MISSING);
-                }
-                *current = Queue {
-                    revision: queue.revision + 1,
-                    ..queue
-                };
-            }
-            return Ok(json_response(200, json!(current)));
         }
         drop(host);
         let result = if paged {

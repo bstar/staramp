@@ -2,6 +2,7 @@
 mod catalog;
 pub mod devices;
 mod http;
+mod session;
 
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;

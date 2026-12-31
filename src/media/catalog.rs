@@ -4,27 +4,22 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use starcore::image::{ImageFormat, ImageReader, Limits};
 
+use super::session::Session;
 use crate::library::{browse::Model, cover, db::Db, infer};
 use crate::vfs::Vfs;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Queue {
-    pub revision: u64,
-    pub queue: Vec<String>,
-}
 
 pub struct Host {
     index: PathBuf,
     root: Arc<PathBuf>,
     catalog: Arc<Catalog>,
-    pub queues: HashMap<String, Queue>,
+    sessions: HashMap<String, Session>,
 }
 
 impl Host {
@@ -40,8 +35,14 @@ impl Host {
             index,
             root,
             catalog,
-            queues: HashMap::new(),
+            sessions: HashMap::new(),
         })
+    }
+
+    pub fn session(&mut self, owner: &str) -> &mut Session {
+        let session = self.sessions.entry(owner.to_owned()).or_default();
+        session.advance(&self.catalog, Instant::now());
+        session
     }
 
     pub fn snapshot(&mut self) -> Result<Arc<Catalog>> {
@@ -50,12 +51,10 @@ impl Host {
         let (generation, scanning) = state(&db)?;
         if !scanning && generation != self.catalog.generation {
             let next = Catalog::load(&db, &self.root, generation)?;
-            for queue in self.queues.values_mut() {
-                let old_len = queue.queue.len();
-                queue.queue.retain(|id| next.tracks.contains_key(id));
-                if old_len != queue.queue.len() {
-                    queue.revision += 1;
-                }
+            let now = Instant::now();
+            for session in self.sessions.values_mut() {
+                session.advance(&self.catalog, now);
+                session.reconcile(&next);
             }
             self.catalog = Arc::new(next);
         }
@@ -116,7 +115,7 @@ pub struct Track {
     title: String,
     artist: String,
     album_id: String,
-    duration_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
     #[serde(skip)]
     pub search: String,
     #[serde(skip)]
@@ -325,5 +324,99 @@ impl Album {
         let mut png = Cursor::new(Vec::new());
         image.write_to(&mut png, ImageFormat::Png).ok()?;
         Some(png.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::session::Error;
+    use std::time::Duration;
+
+    fn catalog() -> Catalog {
+        let mut catalog = Catalog::default();
+        for (id, duration_ms) in [("a", Some(1000)), ("b", Some(2000)), ("c", None)] {
+            catalog.tracks.insert(
+                id.into(),
+                Track {
+                    id: id.into(),
+                    title: String::new(),
+                    artist: String::new(),
+                    album_id: String::new(),
+                    duration_ms,
+                    search: String::new(),
+                    source: Source {
+                        root: Arc::default(),
+                        rel: String::new(),
+                        size: 0,
+                        modified: 0,
+                        span: None,
+                    },
+                },
+            );
+        }
+        catalog
+    }
+
+    fn playing(catalog: &Catalog, queue: &[&str], index: usize, start: Instant) -> Session {
+        let mut session = Session::default();
+        session.advance(catalog, start);
+        for command in [
+            json!({"revision":1,"action":"load","queue":queue,"index":index}),
+            json!({"revision":2,"action":"play"}),
+        ] {
+            session
+                .control(serde_json::from_value(command).unwrap(), catalog)
+                .unwrap();
+        }
+        session
+    }
+
+    #[test]
+    fn clock_crosses_tracks_without_accepting_a_late_pause() {
+        let catalog = catalog();
+        let start = Instant::now();
+        let mut session = playing(&catalog, &["a", "b", "a"], 0, start);
+        session.advance(&catalog, start + Duration::from_millis(3123));
+        let snapshot = session.snapshot("s", "d");
+        assert_eq!(snapshot["index"], 2);
+        assert_eq!(snapshot["position_ms"], 123);
+        assert_eq!(snapshot["revision"], 5);
+        let pause = serde_json::from_str(r#"{"revision":3,"action":"pause"}"#).unwrap();
+        assert_eq!(session.control(pause, &catalog), Err(Error::Stale));
+        assert_eq!(session.snapshot("s", "d"), snapshot);
+        session.advance(&catalog, start + Duration::from_secs(4));
+        let end = session.snapshot("s", "d");
+        assert_eq!(end["state"], "stopped");
+        assert_eq!(end["revision"], 6);
+        assert_eq!(end["position_ms"], 0);
+        assert!(end["now_playing_id"].is_null());
+    }
+
+    #[test]
+    fn rescan_preserves_occurrence_and_stops_if_selected_track_disappears() {
+        let mut catalog = catalog();
+        let mut session = playing(&catalog, &["b", "a", "b", "c"], 2, Instant::now());
+        let seek =
+            serde_json::from_str(r#"{"revision":3,"action":"seek","position_ms":1745}"#).unwrap();
+        session.control(seek, &catalog).unwrap();
+        catalog.tracks.remove("a");
+        session.reconcile(&catalog);
+        let snapshot = session.snapshot("s", "d");
+        assert_eq!(snapshot["revision"], 5);
+        assert_eq!(snapshot["index"], 1);
+        assert_eq!(snapshot["position_ms"], 1745);
+        assert_eq!(snapshot["state"], "playing");
+        catalog.tracks.remove("b");
+        session.reconcile(&catalog);
+        let stopped = session.snapshot("s", "d");
+        assert_eq!(stopped["queue"], json!(["c"]));
+        assert_eq!(stopped["state"], "stopped");
+        assert_eq!(stopped["index"], 0);
+        assert_eq!(stopped["position_ms"], 0);
+        let seek =
+            serde_json::from_str(r#"{"revision":6,"action":"seek","position_ms":0}"#).unwrap();
+        assert_eq!(session.control(seek, &catalog), Err(Error::BadControl));
+        assert_eq!(session.snapshot("s", "d"), stopped);
     }
 }

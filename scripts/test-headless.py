@@ -158,6 +158,101 @@ def check_streams(port, context, request, player, other, fixtures, cue, spans, p
     request("streams/" + flac, 404, tokens=player)
 
 
+def check_sessions(port, context, request, activity, player, other, remote, silence):
+    def discover(device):
+        info = request("devices", tokens=device)
+        return "sessions/" + info["items"][0]["session_id"], info["device_id"]
+
+    def command(path, device, revision, action, status=200, **args):
+        body = dict(revision=revision, action=action, **args)
+        return request(path + "/control", status, body, device, "POST")
+
+    @contextmanager
+    def audio(device, track):
+        conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=20)
+        try:
+            conn.request("GET", "/v1/streams/" + track, headers={
+                "Authorization": "Bearer " + device[0], "Accept": "audio/wav"})
+            with conn.getresponse() as response:
+                assert response.status == 200
+                with wave.open(response) as pcm:
+                    assert pcm.getframerate() == 44100 and pcm.getsampwidth() == 2
+                    yield pcm
+        finally:
+            conn.close()
+
+    own, first_id = discover(player)
+    target, second_id = discover(other)
+    noise = request("search?q=Test+flac")["items"][0]["id"]
+    assert request(own, tokens=player)["revision"] == 2  # earlier PUT /queue
+    initial = request(target, tokens=remote)
+    assert initial == dict(id=target.split("/")[1], device_id=second_id, revision=1,
+                           state="stopped", queue=[], index=0, position_ms=0, volume=60,
+                           now_playing_id=None)
+    assert command(target, other, 1, "play", 400) == "bad_control"
+    request("sessions/missing", 404, tokens=remote)
+    assert command(own, player, 1, "pause", 409) == "stale_revision"
+    first = command(own, player, 2, "load", queue=[silence, noise], index=1)
+    assert first["device_id"] == first_id and first["index"] == 1 and first["revision"] == 3
+    second = command(target, other, 1, "load", queue=[silence], index=0)
+    assert second == dict(initial, revision=2, queue=[silence], state="paused", now_playing_id=silence)
+    assert request("queue", tokens=other) == dict(revision=2, queue=[silence])
+    assert request("queue", 409, dict(revision=1, queue=[]), other) == "stale_revision"
+
+    for action, args in [("pause", dict(target=own)), ("volume", dict(volume=101)),
+                         ("seek", dict(position_ms=2500)), ("seek", dict(position_ms=-1)),
+                         ("load", dict(queue=[silence, "bad"], index=0)),
+                         ("load", dict(queue=[silence], index=1))]:
+        assert command(target, remote, 2, action, 400, **args) == "bad_control"
+    assert command(target, remote, 2, "x" * 17000, 413) == "too_large"
+    assert request(target, tokens=other) == second
+
+    # A player and a remote observing the same revision cannot both win.
+    with ThreadPoolExecutor(2) as workers:
+        attempts = [workers.submit(command, target, device, 2, "volume", (200, 409), volume=v)
+                    for device, v in [(other, 15), (remote, 25)]]
+        results = [attempt.result() for attempt in attempts]
+    assert results.count("stale_revision") == 1
+    winner = 1 - results.index("stale_revision")
+    second = dict(second, revision=3, volume=[15, 25][winner])
+    assert results[winner] == request(target, tokens=other) == second
+    print("Verified shared queue revisions, invalid controls and atomic owner/remote conflict")
+
+    command(own, player, 3, "volume", volume=80)
+    command(own, player, 4, "seek", position_ms=500)
+    with audio(player, noise) as a, audio(other, silence) as b:
+        running = command(own, player, 5, "play")
+        assert running == dict(first, revision=6, state="playing", volume=80, position_ms=500,
+                               now_playing_id=noise)
+        assert command(target, other, 3, "play") == dict(second, revision=4, state="playing")
+        assert len(a.readframes(22050)) == 44100  # apply the 500 ms seek
+        assert any(a.readframes(4410)) and b.readframes(4410) == bytes(8820)
+        time.sleep(0.1)
+        observed = request(target, tokens=remote)
+        assert observed["state"] == "playing" and observed["position_ms"] > 0
+        paused = command(target, remote, 4, "pause")
+        assert paused["position_ms"] >= observed["position_ms"]
+        assert paused == dict(second, revision=5, position_ms=paused["position_ms"])
+        assert command(target, other, 4, "play", 409) == "stale_revision"
+        before = request(own, tokens=player)
+        assert before["position_ms"] > 500
+        assert any(a.readframes(4410))
+        time.sleep(0.1)
+        after = request(own, tokens=player)
+        assert after["position_ms"] > before["position_ms"]
+        assert after == dict(running, position_ms=after["position_ms"])
+        assert request(target, tokens=other) == paused
+        assert not activity.exists()
+    stopped = command(target, remote, 5, "stop")
+    assert stopped == dict(paused, revision=6, state="stopped", position_ms=0, now_playing_id=None)
+    request("queue", body=dict(revision=6, queue=[]), tokens=player)
+    assert request(own, tokens=player) == dict(initial, id=running["id"], device_id=first_id,
+                                               revision=7, volume=80)
+    assert request(target, tokens=other) == stopped
+    assert not activity.exists()
+    print("Verified simultaneous distinct PCM sessions, target-only remote pause and no history writes")
+
+
 def run(root, args):
     data = root / "data"
     music = root / "music"
@@ -274,14 +369,15 @@ FILE "private.wav" WAVE
                 conn.endheaders(payload)
                 response = conn.getresponse()
                 data = response.read()
-                assert response.status == status, (path, response.status)
+                expected = status if isinstance(status, tuple) else (status,)
+                assert response.status in expected, (path, response.status)
                 assert response.getheader("Cache-Control") == "private, no-store"
                 if response.getheader("Content-Type") == "image/png":
                     assert data.startswith(b"\x89PNG")
                     return data
                 assert all(s.encode() not in data for s in (*sensitive, "private-", str(root), ".flac", ".wav"))
                 result = json.loads(data)
-                if status != 200:
+                if response.status != 200:
                     assert list(result) == ["error"]
                     return result["error"]["code"]
                 return result
@@ -457,10 +553,9 @@ FILE "private.wav" WAVE
         for device in [reader, player, (token,)]:
             request(session, 403, tokens=device)
             request(session + "/control", 403, pause, device, "POST")
+        check_sessions(port, context, request, activity, player, other, remote, ids[0])
         check_streams(port, context, request, player, other, fixtures, cue, spans, host.pid, args.slow_stream)
         assert not activity.exists()
-        request(session + "/control", 501, pause, remote, "POST")
-        request("sessions/" + own + "/control", 501, pause, player, "POST")
         print("Verified isolated queues, library, playback and named remote session boundaries")
 
         # Ensure a slow request cannot retain permission across revocation.
@@ -491,7 +586,10 @@ FILE "private.wav" WAVE
         request(stream, 401, tokens=player)
         request(session + "/control", 401, pause, remote, "POST")
         assert request("albums", tokens=reader)["items"]
-        assert request("devices", tokens=other)["items"][0]["session_id"] != target
+        new_id = request("devices", tokens=other)["items"][0]["session_id"]
+        assert new_id != target
+        assert request("sessions/" + new_id, tokens=other)["revision"] == 1
+        assert request("queue", tokens=other) == {"revision": 1, "queue": []}
         assert len(manage("list").splitlines()) == 2
         stored = db.read_bytes()
         assert all(value.encode() not in stored for value in sensitive)

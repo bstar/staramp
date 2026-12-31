@@ -1158,5 +1158,23 @@ mod tests {
         rack.app.handle(Action::CursorDown);
         rack.app.handle(Action::Activate);
         assert_eq!(rack.app.queue.name, "Second");
+
+        rack.app.set_import_mode(
+            dir.path().join("staging"),
+            dir.path().join("library"),
+            dir.path().join("rejected"),
+            vec![],
+        );
+        let colors = crate::embed::skin::colors(&rack.palette());
+        let panel = rack.playlist(820, 400, &colors, 12);
+        assert!(!panel
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action.as_str(), "settings" | "playlists")));
+        assert!(panel.hits.iter().any(|hit| hit.action == "close:playlist"));
+        rack.app.open_settings(Focus::Playlist);
+        assert!(rack.app.over.settings.is_none());
+        rack.app.handle(Action::OpenPlaylistPicker);
+        assert!(!rack.app.panels.picker);
     }
 }

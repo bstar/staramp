@@ -9380,6 +9380,7 @@ impl App {
                     (Row::action("look up again"), Setting::RetryCover),
                 ],
             ),
+            Focus::Playlist if self.import.is_some() => ("Import".into(), Vec::new()),
             Focus::Playlist => {
                 let q = self.player.queue.lock().unwrap();
                 let (shuffle, repeat) = (q.shuffled(), q.repeat().to_string());

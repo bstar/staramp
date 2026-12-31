@@ -585,19 +585,23 @@ impl Rack<'_> {
                 action: "panels".into(),
             });
         }
-        let rect = R::new(w - 120, 3, 76, 32);
-        classic::label(
-            s,
-            R::new(rect.x + 10, 5, 60, 30),
-            "settings",
-            &c.dim,
-            11,
-            false,
-        );
-        s.hits.push(HitRegion {
-            rect,
-            action: settings.into(),
-        });
+        // Import review owns a fixed queue. None of the playlist menu
+        // actions apply to it, including loading a saved playlist.
+        if close != "close:playlist" || self.app.import.is_none() {
+            let rect = R::new(w - 120, 3, 76, 32);
+            classic::label(
+                s,
+                R::new(rect.x + 10, 5, 60, 30),
+                "settings",
+                &c.dim,
+                11,
+                false,
+            );
+            s.hits.push(HitRegion {
+                rect,
+                action: settings.into(),
+            });
+        }
         // Two sharp hairlines give the divider relief without widening the header.
         use starcore::theme::color::Rgb;
         let title = Rgb::parse_hex(&c.title).expect("header colour");

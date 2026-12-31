@@ -135,6 +135,8 @@ rustfft = "6"
 # Cargo unifies the two into one copy of one version, which is what matters:
 # an `Agent` built by `starcore::net::agent` is this crate's `Agent`.
 ureq = { version = "3", features = ["json"] }
+httpdate = "1"
+regex = "1"
 base64 = "0.22"
 serde_json = "1.0.151"
 md5 = "0.8"

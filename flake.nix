@@ -197,6 +197,7 @@
             LIBCLANG_PATH = "${pkgsFor.llvmPackages.libclang.lib}/lib";
             BINDGEN_EXTRA_CLANG_ARGS = bindgenArgs pkgsFor;
             STARAMP_ALSA_PLUGIN_DIR = alsaPluginDir pkgsFor;
+            STARAMP_OPENSSL = "${pkgsFor.openssl.bin}/bin/openssl";
 
             # freedesktop assets, which mean nothing on macOS.
             postInstall = pkgsFor.lib.optionalString pkgsFor.stdenv.hostPlatform.isLinux ''

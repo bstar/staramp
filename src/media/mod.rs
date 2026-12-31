@@ -1,5 +1,6 @@
-//! Opt-in HTTPS media service. No desktop player, IPC or UI startup.
+//! Opt-in HTTPS media service shared by headless and desktop hosts.
 mod catalog;
+pub mod desktop;
 pub mod devices;
 mod http;
 mod session;
@@ -82,22 +83,31 @@ impl Connection {
     }
 }
 
-pub fn serve(opts: Options) -> Result<()> {
+pub use desktop::headless as serve;
+
+fn run(opts: Options, owner: &desktop::Owner<'_>) -> Result<()> {
     ensure!(
         private(opts.bind.ip()),
         "bind to a specific loopback or private address"
     );
     let legacy = opts.token_file.as_deref().map(legacy_token).transpose()?;
-    check_private(&opts.key).context("checking TLS key")?;
-    let certs = CertificateDer::pem_file_iter(opts.cert)?.collect::<Result<Vec<_>, _>>()?;
-    let key = PrivateKeyDer::from_pem_file(opts.key)?;
+    check_private(&opts.key).context("Check TLS key file and chmod 600")?;
+    let certs = CertificateDer::pem_file_iter(opts.cert)
+        .context("Check TLS certificate file")?
+        .collect::<Result<Vec<_>, _>>()
+        .context("Check certificate PEM")?;
+    let key = PrivateKeyDer::from_pem_file(opts.key).context("Check TLS key PEM")?;
     let tls = ServerConfig::builder()
         .with_no_client_auth()
-        .with_single_cert(certs, key)?;
+        .with_single_cert(certs, key)
+        .context("Check TLS certificate and matching key")?;
     let acceptor = TlsAcceptor::from(Arc::new(tls));
-    let root = crate::config::Config::load()?.require_library_root()?;
+    let root = crate::config::Config::load()
+        .context("Check config.toml syntax")?
+        .require_library_root()
+        .context("Set library_root or run staramp scan")?;
     let host = catalog::Host::open(crate::paths::index_file()?, root)
-        .context("opening library for serving (run staramp scan first)")?;
+        .context("Check library and run staramp scan")?;
     let host = Arc::new(Mutex::new(host));
     let auth = Arc::new(http::Access::new(devices::Registry::open()?, legacy));
 
@@ -107,12 +117,22 @@ pub fn serve(opts: Options) -> Result<()> {
         .block_on(async move {
             let listener = TcpListener::bind(opts.bind)
                 .await
-                .context("binding media server")?;
+                .context("Check private IP and port in media_server.bind")?;
             let _delivery = crate::activity::mobile::spawn()?;
-            println!("https://{}", listener.local_addr()?);
+            owner.ready(listener.local_addr()?)?;
             let slots = Arc::new(Semaphore::new(32));
+            let mut check = Instant::now();
             loop {
-                let (stream, peer) = listener.accept().await?;
+                if Instant::now() >= check {
+                    if !owner.running()? {
+                        return Ok(());
+                    }
+                    check = Instant::now() + Duration::from_millis(250);
+                }
+                let Ok(accepted) = tokio::time::timeout_at(check, listener.accept()).await else {
+                    continue;
+                };
+                let (stream, peer) = accepted?;
                 if !private(peer.ip()) {
                     continue;
                 }

@@ -33,7 +33,7 @@ pub enum Command {
     Revoke { id: Uuid },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Grant {
     Library,
@@ -43,7 +43,7 @@ pub enum Grant {
 
 pub struct Device {
     pub id: String,
-    name: String,
+    pub name: String,
     pub permissions: Vec<Grant>,
 }
 
@@ -79,7 +79,7 @@ impl Device {
     }
 }
 
-pub struct Registry(Connection);
+pub struct Registry(pub(super) Connection);
 
 fn secret() -> Result<String> {
     let mut bytes = [0; 32];
@@ -114,12 +114,49 @@ impl Registry {
              CREATE TABLE IF NOT EXISTS device (
                 id TEXT PRIMARY KEY NOT NULL, digest BLOB UNIQUE NOT NULL,
                 name TEXT NOT NULL, grants TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS device_seen (
+                id TEXT PRIMARY KEY NOT NULL, last_used INTEGER NOT NULL
+             );
+             CREATE TRIGGER IF NOT EXISTS forget_seen AFTER DELETE ON device
+             BEGIN DELETE FROM device_seen WHERE id=OLD.id; END;
+             CREATE TABLE IF NOT EXISTS hosting (
+                slot INTEGER PRIMARY KEY CHECK(slot=1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                generation INTEGER NOT NULL DEFAULT 0,
+                address TEXT, error TEXT, headless INTEGER NOT NULL DEFAULT 0
              );",
         )?;
+        if !db.prepare("SELECT 1 FROM hosting")?.exists([])? {
+            db.execute("INSERT OR IGNORE INTO hosting(slot) VALUES(1)", [])?;
+        }
         Ok(Self(db))
     }
 
     fn invite(&mut self, name: &str, grants: &[Grant], path: &Path) -> Result<()> {
+        self.issue(name, grants, None, |code| {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .context("create a fresh private pairing file")?;
+            writeln!(file, "{code}")?;
+            Ok(())
+        })
+    }
+
+    pub fn pair(&mut self, name: &str, grants: &[Grant], generation: i64) -> Result<String> {
+        self.issue(name, grants, Some(generation), |code| Ok(code.to_owned()))
+    }
+
+    fn issue<T>(
+        &mut self,
+        name: &str,
+        grants: &[Grant],
+        generation: Option<i64>,
+        deliver: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<T> {
         ensure!(
             !name.is_empty()
                 && name.chars().count() <= 48
@@ -133,6 +170,14 @@ impl Registry {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A stale desktop cannot issue after disable, or silently replace
+        // another window's invitation. The explicit CLI command can replace.
+        if let Some(generation) = generation {
+            ensure!(tx.prepare(
+                "SELECT 1 FROM hosting WHERE generation=?1 AND address IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM invitation WHERE unixepoch()-created BETWEEN 0 AND 299)"
+            )?.exists([generation])?, "hosting or pairing changed");
+        }
         tx.execute(
             "INSERT OR REPLACE INTO invitation VALUES(1, ?1, ?2, ?3, unixepoch())",
             params![
@@ -141,15 +186,29 @@ impl Registry {
                 serde_json::to_string(grants)?
             ],
         )?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .context("create a fresh private pairing file")?;
-        writeln!(file, "{code}")?;
+        let delivered = deliver(&code)?;
         tx.commit()?;
+        Ok(delivered)
+    }
+
+    pub fn cancel(&self) -> Result<()> {
+        self.0.execute("DELETE FROM invitation", [])?;
         Ok(())
+    }
+
+    /// Only the window that issued the code can display it. Another window
+    /// can still cancel an outstanding invitation, including a CLI one.
+    pub fn pending(&self, code: Option<&str>) -> Result<Option<(bool, u32)>> {
+        let digest = code.map(|s| blake3::hash(s.as_bytes()));
+        Ok(self
+            .0
+            .query_row(
+                "SELECT digest IS ?1, created+300-unixepoch() FROM invitation
+             WHERE unixepoch()-created BETWEEN 0 AND 299",
+                [digest.as_ref().map(blake3::Hash::as_bytes)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     pub fn redeem(&mut self, code: &str) -> Result<Option<Value>> {
@@ -188,14 +247,35 @@ impl Registry {
     }
 
     pub fn authenticate(&self, digest: &blake3::Hash) -> Result<Option<Device>> {
-        Ok(self
+        let device = self
             .0
             .query_row(
                 "SELECT id, name, grants FROM device WHERE digest=?1",
                 [digest.as_bytes()],
                 Device::read,
             )
-            .optional()?)
+            .optional()?;
+        // HTTPS requests are short-lived. Keep only a coarse last-use time,
+        // never a request history, client addresses or the token itself.
+        if let Some(device) = &device {
+            let _ = self.0.execute(
+                "INSERT INTO device_seen SELECT id, unixepoch() FROM device WHERE id=?1
+                 ON CONFLICT(id) DO UPDATE SET last_used=excluded.last_used
+                 WHERE last_used <= unixepoch()-10",
+                [&device.id],
+            );
+        }
+        Ok(device)
+    }
+
+    pub fn recent(&self) -> Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT id FROM device_seen WHERE unixepoch()-last_used BETWEEN 0 AND 59")?;
+        let ids = query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
     }
 
     pub fn list(&self) -> Result<Vec<Device>> {
@@ -208,7 +288,7 @@ impl Registry {
         Ok(devices)
     }
 
-    fn revoke(&self, id: Uuid) -> Result<()> {
+    pub fn revoke(&self, id: Uuid) -> Result<()> {
         ensure!(
             self.0
                 .execute("DELETE FROM device WHERE id=?1", [id.to_string()])?
@@ -235,9 +315,7 @@ pub fn manage(command: Command) -> Result<()> {
             }
             registry.invite(name.trim(), &grants, &code_file)?;
         }
-        Command::Cancel => {
-            registry.0.execute("DELETE FROM invitation", [])?;
-        }
+        Command::Cancel => registry.cancel()?,
         Command::List => {
             for device in registry.list()? {
                 println!(
@@ -288,8 +366,36 @@ mod tests {
         assert!(device.allows(Grant::Playback));
         assert!(!device.allows(Grant::Library));
         assert!(!device.allows(Grant::RemoteControl));
+        assert_eq!(owner.recent()?, std::slice::from_ref(&device.id));
         owner.revoke(device.id.parse()?)?;
+        assert!(owner.recent()?.is_empty());
         assert!(server.authenticate(&digest)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_invitation_tracks_the_live_host_and_issuing_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("devices.sqlite");
+        let mut first = Registry::at(&path)?;
+        let mut second = Registry::at(&path)?;
+        let grants = [Grant::Library, Grant::RemoteControl];
+        assert!(first.pair("Phone", &grants, 0).is_err());
+        first.set_hosting(0, true)?;
+        first
+            .0
+            .execute("UPDATE hosting SET address='127.0.0.1:8765'", [])?;
+        let code = first.pair("Phone", &grants, 1)?;
+        assert!(first.pending(Some(&code))?.unwrap().0);
+        assert!(!second.pending(None)?.unwrap().0);
+        assert!(second.pair("Speaker", &grants, 1).is_err());
+        second.cancel()?;
+        let next = second.pair("Speaker", &grants, 1)?;
+        assert!(!first.pending(Some(&code))?.unwrap().0);
+        first.set_hosting(1, false)?;
+        assert!(second.redeem(&next)?.is_none());
+        assert!(second.set_hosting(1, true).is_err());
+        assert!(second.pair("Speaker", &grants, 1).is_err());
         Ok(())
     }
 

@@ -38,6 +38,16 @@ pub struct Config {
     pub remote: Remote,
     pub scrobble: Scrobble,
     pub discord: DiscordPresence,
+    pub media_server: MediaServer,
+}
+
+/// Desktop listener options. Opt-in state belongs to the shared device registry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaServer {
+    pub bind: Option<String>,
+    pub cert: Option<PathBuf>,
+    pub key: Option<PathBuf>,
 }
 
 /// Network destinations. Local listening history is always enabled.
@@ -364,6 +374,7 @@ impl Default for Config {
             remote: Remote::default(),
             scrobble: Scrobble::default(),
             discord: DiscordPresence::default(),
+            media_server: MediaServer::default(),
             playlist_dir: None,
             imports: Imports::default(),
             theme: "winamp-classic".into(),

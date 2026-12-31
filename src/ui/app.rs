@@ -10,6 +10,7 @@ mod eq_profiles;
 #[cfg(feature = "terminal-graphics")]
 mod graphical;
 mod help;
+mod media_server;
 #[cfg(feature = "terminal-graphics")]
 mod ssh_audio;
 
@@ -251,6 +252,7 @@ enum Setting {
     AuthListenbrainz,
     AuthStarlisten,
     DiscordPresence,
+    Media(media_server::Command),
 }
 
 /// Which list the one overlay is showing.
@@ -262,6 +264,7 @@ enum Setting {
 enum Overlay {
     Panels,
     Settings,
+    Media,
     Filter,
     Gravity,
     /// A window opened on a playlist while a session was already running,
@@ -277,6 +280,7 @@ impl Overlay {
     fn heading(self) -> &'static str {
         match self {
             Overlay::Settings => "SETTINGS",
+            Overlay::Media => "MEDIA SERVER",
             Overlay::Panels => "PANELS",
             Overlay::Filter => "SORTING",
             Overlay::Gravity => "GRAVITY",
@@ -2077,6 +2081,7 @@ struct Overlays {
 }
 
 pub struct App {
+    media: Option<media_server::Panel>,
     player: Arc<Player>,
     activity: crate::activity::Handle,
     discord: crate::discord::Handle,
@@ -3339,6 +3344,7 @@ impl App {
         let discord = crate::discord::Handle::spawn(&cfg.discord, player.vfs().index_path().ok());
 
         let app = Self {
+            media: None,
             player,
             activity,
             discord,
@@ -4335,6 +4341,7 @@ impl App {
     }
 
     fn tick_player(&mut self) {
+        self.poll_server();
         if let Some(child) = &mut self.import_window {
             match child.try_wait() {
                 Ok(None) => {}
@@ -4531,7 +4538,7 @@ impl App {
         if self.over.resume.is_some() && self.answer_resume(k) {
             return;
         }
-        if self.import_artist_type(k) {
+        if self.media_key(k) || self.import_artist_type(k) {
             return;
         }
         if self.edit.auth.is_some() && self.auth_type(k) {
@@ -4569,6 +4576,7 @@ impl App {
         let action = match g_prefix(&mut self.edit.g_prefix, k) {
             PrefixKey::Waiting => return,
             PrefixKey::Action(action) => Some(action),
+            PrefixKey::None if self.over.settings.is_some() => keymap::resolve(k),
             PrefixKey::None if self.over.library.is_some() => {
                 keymap::library(k).or_else(|| keymap::resolve(k))
             }
@@ -6519,6 +6527,7 @@ impl App {
             FocusEqualizer => self.focus_module(Focus::Equalizer),
             FocusAlbum => self.focus_module(Focus::Album),
             FocusHistory => self.focus_module(Focus::History),
+            PlayerSettings => self.open_settings(Focus::Player),
             OpenPanelSettings if self.panels.focus == Focus::History => self.activity_enter(),
             OpenPanelSettings => self.open_settings(self.panels.focus),
             PageUp if self.panels.focus == Focus::History => self.move_history(-10),
@@ -9283,6 +9292,9 @@ impl App {
     /// setting that had no way to change it at all.
     fn settings_for(&self, panel: Focus, kind: Overlay) -> (String, Vec<(settings::Row, Setting)>) {
         use settings::Row;
+        if kind == Overlay::Media {
+            return self.media_rows();
+        }
         if kind == Overlay::Panels {
             let import = self.import.is_some();
             let rows = [
@@ -9319,7 +9331,7 @@ impl App {
         if kind == Overlay::Saving {
             return self.saving_for();
         }
-        match panel {
+        let (title, mut rows) = match panel {
             Focus::Album => (
                 "album".into(),
                 vec![
@@ -9561,7 +9573,17 @@ impl App {
                     ],
                 )
             }
+        };
+        if matches!(panel, Focus::Player | Focus::Playlist)
+            && self.import.is_none()
+            && !self.player.vfs().is_remote()
+        {
+            rows.push((
+                Row::action("Media Server…"),
+                Setting::Media(media_server::Command::Open),
+            ));
         }
+        (title, rows)
     }
 
     /// What to do about a playlist named on the command line when a session
@@ -10293,6 +10315,8 @@ impl App {
             s.title = title;
             s.rows = rows;
             s.items = items;
+            s.cursor = s.cursor.min(s.rows.len().saturating_sub(1));
+            s.scroll = s.scroll.min(s.cursor);
         }
     }
 
@@ -10666,6 +10690,7 @@ impl App {
                 self.finish_eq_edit();
             }
             Setting::Scrobble(provider) => self.toggle_scrobbler(provider),
+            Setting::Media(command) => return self.media_action(command),
             Setting::DiscordPresence => {
                 let status = self.discord.snapshot();
                 if !status.configured {

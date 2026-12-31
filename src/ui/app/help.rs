@@ -25,6 +25,7 @@ pub fn guide() -> Guide {
             _ => "Use this from the main player, outside a text field or modal dialog. Some keys have a different meaning in the focused panel; Alt+1 focuses the player.",
         };
         let (title, details, aliases) = match b.action {
+            Action::PlayerSettings => ("Player settings and Media Server", "Press comma or click Settings on Player. Choose Media Server to enable private HTTPS hosting, issue a five-minute pairing code with selected permissions or revoke access. Hosting starts off. The default address accepts clients on this computer only.", "library hosting phone pairing permissions devices private server"),
             Action::ToggleHistoryPanel => ("Show listening history and Activity", "Press Alt+S to show or hide Activity. It contains local listening history and Last.fm, ListenBrainz and star/LISTEN. Closing this panel does not stop scrobbling. Use its settings to configure providers.", "history activity scrobbler scrobbling listened recent logs lastfm listenbrainz starlisten"),
             Action::ToggleEqPanel => ("Show or hide the equalizer", "Alt+G toggles the Equalizer panel. Alt+3 focuses it and opens it if needed. Closing the panel keeps the sound processing active; E toggles processing.", "eq audio filter tone bass treble panel"),
             Action::ToggleAlbumPanel => ("Show or hide album information", "Press I to toggle Album. Alt+4 focuses it. The panel contains cover artwork, artist, album and release information.", "artwork cover metadata information window"),

@@ -2076,6 +2076,7 @@ fn cmd_tui_mode(
             .clone()
             .unwrap_or_else(|| PathBuf::from("/"));
         let mut app = ui::app::App::mirroring(player_root, &cfg)?;
+        let _media = media::desktop::watch();
         app.set_graphics(graphics);
         app.set_buttons_mode(buttons);
         app.set_mirror(m);
@@ -2137,6 +2138,7 @@ fn cmd_tui_mode(
     }
 
     let mut app = ui::app::App::new(root, items, &cfg)?;
+    let _media = media::desktop::watch();
     app.set_graphics(graphics);
     app.set_buttons_mode(buttons);
     app.set_playlists(playlists);

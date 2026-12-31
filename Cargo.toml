@@ -109,6 +109,8 @@ lofty = "0.22"
 
 # Content-addressed cache keys for album art.
 blake3 = "1"
+getrandom = "0.4"
+uuid = { version = "1", features = ["v4"] }
 url = "2"
 
 # Config and themes. A real parser -- the reference implementation hand-rolls a

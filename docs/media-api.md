@@ -5,23 +5,22 @@ and control work independently of star/LISTEN. The playback owner alone tracks
 listening time. Reading bytes, observing a session or sending a command never
 submits a listen.
 
-Hosting is off by default. The opt-in HTTPS server implements the library
-and queue routes below. The loopback mock also demonstrates the planned
-device, streaming and player session routes with synthetic data and a fixed
-clock. Neither starts a player or opens provider credentials.
+Hosting is off by default. The HTTPS server implements enrollment, device
+discovery, browsing and isolated queues. It checks access to streams and
+sessions, then returns 501 `not_implemented` for authorized requests until
+the streaming and playback handlers land. The loopback mock demonstrates
+those handlers with synthetic data and a fixed clock. Neither starts a
+player or opens provider credentials.
 
 ## Serve a local index
 
 Use the account that ran `staramp scan` and the same configured library
 root. Supply a PEM certificate chain trusted by the client and valid for
-the address or DNS name it uses. Keep the PEM private key and a dedicated
-random token in owner-only files outside the music directory. The example uses
-an existing certificate and a fresh token file in a private directory.
+the address or DNS name it uses. Keep the PEM private key
+in an owner-only file outside the music directory.
 
 ```sh
-umask 077
-openssl rand -hex 32 > media.token
-staramp serve --cert chain.pem --key host.key --token-file media.token
+staramp serve --cert chain.pem --key host.key
 ```
 
 `serve` (alias `headless`) listens on `127.0.0.1:8765` by default. For LAN
@@ -31,11 +30,71 @@ for both listener and peer. Keep the port on the trusted network. The
 server prints its listening address. Port zero chooses a free port.
 Stop with Ctrl-C. SSH sessions continue independently.
 
-This initial host accepts one manually provisioned credential for browsing
-and editing a temporary queue. Give it to one trusted client through a
-secure channel. Use 32–128 base64url characters without padding or a hex
-token. Restart with a fresh token to rotate access. Device pairing, separate
-grants, audio streams and control of playback sessions are still mock-only.
+### Pair and revoke a player
+
+In another terminal on the host, give the client a public label and choose
+its grants. Run these commands as the same user with the same data directory.
+Use a new file in a private directory outside the library.
+
+```sh
+staramp devices pair --name Phone --allow library,playback --code-file phone.invite
+```
+
+Transfer the code privately to the intended client and delete the invitation
+file. Anyone with the code can redeem the grant once within five minutes.
+Starting another invitation replaces the pending one.
+
+- `staramp devices cancel` invalidates the pending code only.
+- `staramp devices list` shows paired IDs, names and grants.
+- `staramp devices revoke DEVICE_UUID` invalidates access on subsequent
+  requests, including retries, without restarting the server. To change
+  permissions, revoke and pair again.
+
+The client sends `POST /v1/pair` over verified HTTPS with no query or
+Authorization header and an `application/json` body containing only a
+`code` string. The server consumes the invitation atomically and returns
+`device_id`, `permissions` and a new `credential` once. Invalid, expired,
+cancelled and reused codes return 401. A lost response requires revoking
+the listed device and starting again. Only digests of the random code and
+credential go into the host's private `media-devices.sqlite` registry.
+Protect backups of this database. Restoring an old copy can restore grants.
+
+The optional legacy `--token-file` accepts one owner-only file containing
+32–128 base64url characters without padding. It allows browsing and access
+to a separate temporary queue only. Remove the flag and restart to retire it.
+Never give a paired client this token.
+
+### iOS client
+
+Add [MediaPairing](../clients/ios) as a local Swift package dependency.
+Use an HTTPS origin with the port and a certificate trusted by iOS. Read
+the invitation from private user input and clear it after enrollment.
+
+```swift
+import MediaPairing
+
+let host = try MediaHost(origin: origin)
+let device = try await host.pair(code: invitation)
+let inventory = try await host.devices()
+```
+
+The client stores the credential in a non-synchronizing Keychain item
+scoped to the HTTPS origin. The item is available after first unlock on
+this device for background use. A new client for the same origin can
+call `devices()` without pairing again. Redirects are refused. Call
+`try await host.forget()` for local sign-out. Revoke on the host to
+invalidate access. Pairing again does not revoke the previous grant.
+
+On an Apple Silicon Mac with Xcode, Python 3 and OpenSSL, run the signed
+probe in a disposable simulator. Choose an installed device type and runtime.
+The probe trusts a disposable loopback certificate inside that simulator
+and checks the HTTPS exchange, redirects, Keychain access and removal.
+
+```sh
+clients/ios/test-simulator.sh com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5
+```
+
+### Library lifetime
 
 The server opens the permanent SQLite index read-only. Run `staramp scan`
 separately to refresh it. While a scan writes batches, clients see the last
@@ -84,9 +143,10 @@ starts its own [mock](../scripts/mock-media-host.py). Restart to reset state.
 
 Use verified HTTPS on the private network. Only this synthetic mock uses HTTP.
 Send exactly one `Authorization: Bearer <device credential>` header per
-request, including range retries. Never put credentials in URLs, logs or
-responses. The host determines caller identity and checks the device grant
-on every request. Pairing, revocation and TLS setup belong to the live host.
+authenticated request, including range retries. Keep credentials out of URLs
+and logs. Only successful enrollment returns a credential. The host
+determines caller identity and checks the device grant on every request.
+Pairing, revocation and TLS setup belong to the live host.
 Never use a real credential with the mock.
 
 Routes below are relative to `/v1`. Breaking changes get a new major path.
@@ -156,7 +216,8 @@ Replacing the queue returns its new contents and increments the revision.
 An empty array clears it. A stale revision returns 409 and any unknown
 track returns 404 without applying a partial change. A rescan removes
 missing tracks and increments the revision if the queue changed. This
-queue lasts until the host exits. Editing it never starts playback, edits
+queue belongs to the caller and requires `playback` for reads and writes.
+It lasts until the host exits. Editing it never starts playback, edits
 the desktop or SSH queue, or records a listen.
 
 ### Stream

@@ -13,6 +13,58 @@ locally. The host runs without an audio device. It uses the host account's
 listens. Keep those credentials on the host.
 The loopback mock uses synthetic data and a fixed clock.
 
+## Manage hosting from the desktop
+
+1. Scan a local library with `staramp scan <music-directory>`. Open **Player → Settings**
+   (press comma) or **Playlist → Settings**, then **Media Server**.
+2. Select **Hosting**. Wait for **Online** and the HTTPS address. The default
+   `127.0.0.1:8765` works on this computer only. If the port is busy, free it
+   or change the configured port, then select **Retry hosting**.
+3. Set a public device name and choose the [permissions](#wire-rules-and-permissions).
+   Each new invitation starts with **Library** alone. Choose **Start pairing**
+   and enter both lines as one code on the intended client over verified HTTPS.
+   The code works once for five minutes. Only the issuing panel shows it.
+   Reopening the panel or using another window lets you cancel and start over.
+4. Check the device name, grants and short ID under **Paired devices**.
+   **Active in last minute** indicates recent authenticated requests. The host
+   keeps one approximate last-use time per device. Select **Revoke access**
+   and confirm to remove the grant and timestamp. Subsequent requests fail.
+5. Select **Hosting** again to stop the listener and cancel a pending code.
+   Local playback continues. Existing grants survive until revoked.
+
+Desktop windows sharing a data directory use one host. The desktop opt-in
+survives restarts in the private device registry. Hosting runs while a player
+session exists, including a detached graphical session. An existing `staramp serve`
+appears as **Online · headless**. Turning it off stops that process too.
+Starting `serve` alone leaves the desktop opt-in unchanged.
+
+### TLS and LAN access
+
+For a phone, set the host's specific private IP in `config.toml` before
+enabling hosting. Restart hosting after changing these settings. Port zero
+selects a free port. Use a fixed port for clients that remember an origin.
+
+```toml
+[media_server]
+bind = "192.168.1.20:8765"
+# Optional matching PEM files for a certificate already trusted by clients
+# cert = "/absolute/path/to/chain.pem"
+# key = "/absolute/path/to/host.key"
+```
+
+With both TLS paths omitted, first use generates a self-signed certificate
+for that IP using OpenSSL (included in the Nix package, otherwise install
+OpenSSL 3 on PATH). The identity lives under `media-tls-<IP>/` in the star/AMP
+data directory. Trust only the public `host.pem` obtained directly from the
+owner over a trusted channel. Keep `host.key` private. Replace the pair
+before the one-year certificate expires, or configure your own trusted
+chain and owner-only key. Keep certificate verification enabled.
+
+To exercise Settings on Linux, build the debug binary and run
+`python3 scripts/test-media-settings.py` in the development shell with
+OpenSSL 3 on PATH. The check uses isolated graphical sessions, a disposable
+library, a loopback TLS client and silent ALSA output.
+
 ## Serve a local index
 
 Use the account that ran `staramp scan` and the same configured library

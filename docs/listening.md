@@ -105,6 +105,15 @@ was lost after the server saved a listen.
   can still go through. The pending count includes all unsent records,
   including rejected and unassigned listens. Retry skips those records.
 
+### Mobile delivery
+
+A paired playback device can [send a qualified listen](media-api.md#mobile-listens)
+to the private media server. The host saves the play and provider queues in
+the same activity database as the desktop. The host worker delivers mobile
+listens and the desktop owner delivers desktop listens. Neither replays the
+other's queue. The provider switches apply at host acceptance and must also
+be on for delivery. Queue status includes both sources.
+
 ### What gets submitted
 
 - Eligible listens need real artist and title tags and more than 30 seconds

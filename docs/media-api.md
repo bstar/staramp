@@ -6,9 +6,11 @@ listening time. Reading bytes, observing a session or sending a command never
 submits a listen.
 
 Hosting is off by default. The HTTPS server implements enrollment, device
-discovery, browsing, streaming and independent playback sessions. Each
+discovery, browsing, streaming, independent playback sessions and listen receipts. Each
 paired player fetches audio and applies its session's transport and volume
-locally. The host does not start an audio device or open provider credentials.
+locally. The host runs without an audio device. It uses the host account's
+[scrobbling settings and credentials](listening.md#scrobbling) for mobile
+listens. Keep those credentials on the host.
 The loopback mock uses synthetic data and a fixed clock.
 
 ## Serve a local index
@@ -109,7 +111,10 @@ and checks the API without a display or audio device. It compares original and
 converted bytes, cancels one of two active requests and resumes it while the
 other continues. Two players read different PCM streams while a remote
 pauses one. The test checks both clocks, races two commands at one revision
-and verifies that the activity database stays absent. Add `--slow-stream`
+and verifies that these operations leave the activity database absent.
+It then submits a mobile listen, discards the receipt, retries concurrently
+and checks history and provider counts after a restart and a rescan.
+The test uses no live provider accounts. Add `--slow-stream`
 to keep reading past the 30-second timeout.
 
 ```sh
@@ -169,7 +174,7 @@ names. Use a neutral display label for missing or path-derived text.
 | Grant | Allows | Mock caller |
 | --- | --- | --- |
 | `library` | Browse and resolve metadata | `fixture-reader` |
-| `playback` | Fetch audio and observe or control the caller's session | `fixture-player` |
+| `playback` | Fetch audio, manage the caller's session and submit its listens | `fixture-player` |
 | `remote-control` | Observe or control another named session | `fixture-phone` has all three |
 
 ### Devices
@@ -330,6 +335,53 @@ Here the response and the next GET both show revision 2 and position 1250.
 A repeated revision 1 command returns 409
 `{"error":{"code":"stale_revision"}}`. Refresh the target and reconcile
 intent before retrying. Rejected commands change nothing.
+
+### Mobile listens
+
+On the **live host**, send one `POST /listens` per qualifying occurrence
+with the paired player's bearer credential and up to 16 KiB of
+`application/json`. A playback grant is required. A remote controller
+must leave submission to the player that produced the audio.
+
+Assign a fresh non-nil UUID to each playback attempt, including a repeat
+of the same track. Persist the occurrence and its start time on the player.
+Use the durable `device_id` from pairing or `GET /devices`. A session ID
+changes on restart and cannot identify a listen. Use lowercase hyphenated
+UUIDs and UTC Unix seconds for `started_at`.
+
+```json
+{"device_id":"cb230cf7-e6dc-4073-85ba-3f71fc99ff00","occurrence_id":"73293c04-d26d-4aec-83b7-f32f413c8576","track_id":"t_example","started_at":1796000000,"listened_ms":90000}
+```
+
+Count actual audio heard, excluding pauses and skipped audio. A seek starts
+a new attempt. Freeze the request at qualification and keep it until the host
+returns a matching receipt, including across offline playback and restarts.
+The host trusts the paired player's listening clock and checks the elapsed
+time and indexed duration. The track must have artist and title tags, a
+known duration over 30 seconds and at least half its duration or four minutes
+heard, whichever comes first. Only send the opaque track ID. The host looks
+up the original tags and rejects private metadata.
+
+A 200 response acknowledges the local transaction. The host saves the
+receipt, one local play and one delivery per provider enabled when the
+host first accepts the occurrence. Provider responses arrive independently.
+
+```json
+{"device_id":"cb230cf7-e6dc-4073-85ba-3f71fc99ff00","occurrence_id":"73293c04-d26d-4aec-83b7-f32f413c8576","event_id":"03aa888c-f518-4651-9b9a-0432324a7000"}
+```
+
+Retry the same body after a lost response or a 503. The same device and
+occurrence return the original receipt even after track removal. Changing
+the track, start time or listening time returns 409 `occurrence_conflict`.
+A different paired identity returns 403 `forbidden` when claiming this device.
+A missing track on first submission returns 404 `not_found`. An ineligible
+listen returns 422 `ineligible`. These errors do not queue new deliveries.
+
+The host maps each device and occurrence pair to one `event_id`. It uses
+that ID for star/LISTEN retries under the verified host token's device ID.
+The paired phone's ID stays in the local receipt. Leave `serve` running for
+mobile delivery. Restarting it resumes outstanding work. The desktop
+playback owner continues to submit desktop plays independently.
 
 ### Errors
 

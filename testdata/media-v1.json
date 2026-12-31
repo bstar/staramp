@@ -1,0 +1,67 @@
+{
+  "pages": [
+    {
+      "items": [{"id": "a_k2Y", "title": "Daylight", "artist": "East Pier", "artwork_id": null}],
+      "next_cursor": "c_Vt4"
+    },
+    {
+      "items": [{"id": "a_X7p", "title": "Nightfall", "artist": "East Pier", "artwork_id": null}],
+      "next_cursor": "c_B7z"
+    },
+    {
+      "items": [{"id": "a_4wR", "title": "Solstice", "artist": "Still Water", "artwork_id": null}],
+      "next_cursor": null
+    }
+  ],
+  "album": {
+    "id": "a_X7p",
+    "title": "Nightfall",
+    "artist": "East Pier",
+    "artwork_id": null,
+    "track_ids": ["t_j8M", "t_4Lq"]
+  },
+  "track": {
+    "id": "t_j8M",
+    "title": "First Star",
+    "artist": "East Pier",
+    "album_id": "a_X7p",
+    "duration_ms": 3000
+  },
+  "stream": {
+    "Content-Type": "audio/wav",
+    "Accept-Ranges": "bytes",
+    "ETag": "\"fixture-pcm-v1\"",
+    "Content-Range": "bytes 10044-10059/24044",
+    "Content-Length": "16"
+  },
+  "devices": {
+    "device_id": "cb230cf7-e6dc-4073-85ba-3f71fc99ff00",
+    "permissions": ["library", "playback", "remote-control"],
+    "items": [
+      {"id": "cb230cf7-e6dc-4073-85ba-3f71fc99ff00", "name": "Phone", "session_id": "s_A9v"},
+      {"id": "d4fec364-9f6c-4290-8b9f-49b55c7eaf6d", "name": "Desktop", "session_id": "s_T3b"}
+    ]
+  },
+  "session": {
+    "id": "s_A9v",
+    "device_id": "cb230cf7-e6dc-4073-85ba-3f71fc99ff00",
+    "revision": 1,
+    "state": "paused",
+    "queue": ["t_j8M", "t_4Lq"],
+    "index": 0,
+    "position_ms": 0,
+    "volume": 60
+  },
+  "seek": {"revision": 1, "action": "seek", "position_ms": 1250},
+  "after_seek": {
+    "id": "s_A9v",
+    "device_id": "cb230cf7-e6dc-4073-85ba-3f71fc99ff00",
+    "revision": 2,
+    "state": "paused",
+    "queue": ["t_j8M", "t_4Lq"],
+    "index": 0,
+    "position_ms": 1250,
+    "volume": 60
+  },
+  "conflict": {"error": {"code": "stale_revision"}}
+}

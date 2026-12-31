@@ -273,6 +273,8 @@
         devShells.default = pkgs.mkShell ({
           packages = (with pkgs; [
             rustc cargo rustfmt clippy rust-analyzer
+            # Loopback media host and fixture client.
+            python3
             # scripts/check-version.sh reads `cargo metadata`.
             jq
             # The licence and advisory gate CI runs, so it can be run here

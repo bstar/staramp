@@ -66,7 +66,18 @@ write access before saving the server, device identity and token together in
 `credentials.toml`. Connecting leaves the enable switch unchanged.
 
 Turn on **star/LISTEN queue** in Activity settings or set `starlisten = true`
-under `[scrobble]`. The default is off. Upgrading does not import past plays.
+under `[scrobble]`. The default is off. The switch must be on when a tagged
+track first qualifies. For a three-minute song, that happens after 90 seconds
+of listening. Turning the switch on at 89 seconds includes that play once it
+qualifies. Turning it on after 90 seconds leaves that play local, even if
+the song is still playing. Earlier listens require a separate history import,
+which this build does not provide.
+
+Each new qualifying play gets one event ID that survives restarts. Playing
+the song again earns a new ID. The queue keeps the original tags and the
+connected server, account and device with each event. Plays queued without
+a verified connection stay local and unassigned when you connect later.
+
 `staramp scrobble status` and `staramp scrobble snapshot` show outstanding
 counts for each provider and the combined total. Use
 `staramp scrobble logout starlisten` to clear the credentials and disable

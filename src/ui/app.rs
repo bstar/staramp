@@ -2057,6 +2057,7 @@ struct JourneyUi {
 #[derive(Default)]
 struct Overlays {
     /// Playlists from the configured directory, and the picker over them.
+    playlist_dir: Option<PathBuf>,
     playlists: Vec<PlaylistEntry>,
     picker_cursor: usize,
     picker_scroll: usize,
@@ -3413,7 +3414,10 @@ impl App {
             eq: EqState::from_config(cfg),
             vis: Visuals::from_config(cfg),
             edit: Editing::default(),
-            over: Overlays::default(),
+            over: Overlays {
+                playlist_dir: cfg.playlist_dir.clone(),
+                ..Overlays::default()
+            },
             queue: QueueView {
                 // Built on the first frame: the queue's revision has already
                 // moved past the zero this starts from.
@@ -6383,6 +6387,19 @@ impl App {
                 }
             }
             OpenPlaylistPicker => {
+                // Mirrors skip startup discovery. Refresh on explicit open so
+                // restored playlists also appear in already running sessions.
+                let dir = self
+                    .over
+                    .playlist_dir
+                    .clone()
+                    .or_else(|| crate::paths::playlist_dir().ok().filter(|p| p.is_dir()))
+                    .or_else(|| self.playlist_directory());
+                if let Some(dir) = dir {
+                    self.over.playlists = crate::scan_playlist_dir(&dir);
+                }
+                self.over.picker_cursor = 0;
+                self.over.picker_scroll = 0;
                 if self.over.playlists.is_empty() {
                     self.note("no playlists — set playlist_dir in config.toml".into());
                 } else {

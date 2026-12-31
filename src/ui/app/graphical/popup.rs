@@ -821,6 +821,26 @@ impl Rack<'_> {
                     state.cursor,
                     state.scroll,
                 )
+            } else if self.app.panels.picker {
+                let over = &self.app.over;
+                let rows = over
+                    .playlists
+                    .iter()
+                    .map(|entry| {
+                        let mut detail = format!("{} tracks", entry.tracks);
+                        if entry.missing > 0 {
+                            detail.push_str(&format!(" · {} missing", entry.missing));
+                        }
+                        settings::Row::setting(&entry.name, detail)
+                    })
+                    .collect();
+                (
+                    "Load a playlist",
+                    format!("{} saved playlists", over.playlists.len()),
+                    rows,
+                    over.picker_cursor,
+                    over.picker_scroll,
+                )
             } else {
                 return false;
             };
@@ -879,6 +899,8 @@ impl Rack<'_> {
             state.scroll = scroll;
         } else if let Some(state) = &mut self.app.over.settings {
             state.scroll = scroll;
+        } else if self.app.panels.picker {
+            self.app.over.picker_scroll = scroll;
         }
         let height = header + used + 44;
         let x = (s.width - width) / 2;
@@ -1008,6 +1030,8 @@ impl Rack<'_> {
                     state.cursor = index;
                 } else if let Some(state) = &mut self.app.over.settings {
                     state.cursor = index;
+                } else if self.app.panels.picker {
+                    self.app.over.picker_cursor = index;
                 }
             }
         } else if action == "scroll_up" || action == "scroll_down" {
@@ -1022,6 +1046,8 @@ impl Rack<'_> {
                 state.scroll = state.scroll.saturating_add_signed(delta as isize);
             } else if self.app.over.playlist_add.is_some() {
                 self.app.move_playlist_add(delta);
+            } else if self.app.panels.picker && self.app.over.settings.is_none() {
+                self.app.move_picker(delta);
             } else {
                 self.app.move_settings(delta);
             }
@@ -1067,11 +1093,67 @@ impl Rack<'_> {
                 } else if let Some(state) = &mut self.app.over.settings {
                     state.cursor = index;
                     self.app.take_setting();
+                } else if self.app.panels.picker {
+                    self.app.over.picker_cursor = index;
+                    self.app.load_selected_playlist();
                 }
             } else if matches!(hit.as_deref(), Some("popup:dismiss" | "popup:close")) {
                 self.app.handle(Action::CloseOverlay);
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_picker_discovers_files_after_startup_and_loads_from_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config {
+            playlist_dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let vfs = Arc::new(crate::vfs::Vfs::local(dir.path().to_owned()));
+        let player = Player::new_embedded(vfs, None, None).unwrap();
+        let mut app = App::build_player(Arc::new(player), vec![], &cfg, true).unwrap();
+        // Like a mirror, start without calling set_playlists.
+        assert!(app.over.playlists.is_empty());
+        let path = dir.path().join("Disc one.m3u");
+        std::fs::write(&path, "artist/track.flac\n").unwrap();
+        app.open_settings(Focus::Playlist);
+        app.apply_setting(Setting::LoadPlaylist);
+        assert!(app.panels.picker);
+        assert!(app.over.settings.is_none());
+        let mut rack = app.rack().unwrap();
+        rack.desktop = true;
+        rack.scene(Viewport {
+            width: 820,
+            height: 900,
+            columns: 102,
+            rows: 56,
+            generation: 0,
+        });
+        let surface = rack.surface.as_ref().unwrap();
+        let row = surface
+            .hits
+            .iter()
+            .find(|h| h.action == "popup:row:0")
+            .unwrap()
+            .rect;
+        let pixel = [u32::from(row.x + 8), u32::from(row.y + 8)];
+        assert!(rack.popup_pointer("down", 0, 0, 0, Some(pixel)));
+        assert!(!rack.app.panels.picker);
+        assert_eq!(rack.app.queue.source.as_ref(), Some(&path));
+        assert_eq!(rack.app.queue.name, "Disc one");
+
+        std::fs::write(dir.path().join("Second.m3u"), "second.flac\n").unwrap();
+        rack.app.handle(Action::OpenPlaylistPicker);
+        assert_eq!(rack.app.over.playlists.len(), 2);
+        rack.app.handle(Action::CursorDown);
+        rack.app.handle(Action::Activate);
+        assert_eq!(rack.app.queue.name, "Second");
     }
 }

@@ -3288,7 +3288,7 @@ impl App {
         let activity = if reviewing {
             crate::activity::Handle::inactive()
         } else {
-            crate::activity::Handle::spawn(network_scrobblers(cfg))?
+            crate::activity::Handle::spawn(network_scrobblers(cfg), player.vfs().index_path().ok())?
         };
 
         // Desktop integration is best-effort: no session bus means no MPRIS,

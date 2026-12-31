@@ -274,6 +274,12 @@ fn migrate_schema(conn: &mut Connection) -> Result<()> {
             PRAGMA user_version = 3;",
         )?;
     }
+    if version < 4 {
+        // Earlier queued rows have no verified destination or event ID.
+        // Leave them intact. Only live qualification may create an event.
+        tx.execute_batch(starlisten::SCHEMA)?;
+        tx.pragma_update(None, "user_version", 4)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -314,6 +320,7 @@ pub fn attach(conn: &Connection, memory: bool, initialize: bool) -> Result<()> {
 
 struct Store {
     conn: Connection,
+    index: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -339,7 +346,7 @@ impl Store {
         let mut conn = Connection::open(&path)
             .with_context(|| format!("opening activity at {}", path.display()))?;
         migrate_schema(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, index: None })
     }
 
     fn reap_stale(&self) -> Result<()> {
@@ -436,7 +443,7 @@ impl Store {
         Ok(())
     }
 
-    fn queue(&self, id: i64, provider: Provider) -> Result<()> {
+    fn insert_delivery(conn: &Connection, id: i64, provider: Provider) -> Result<bool> {
         // Old two-provider workers send *any* unfamiliar pending key to
         // ListenBrainz. Keep staged star/LISTEN rows out of that dispatch
         // path, including when an older window still shares this database.
@@ -444,12 +451,11 @@ impl Store {
             Provider::Lastfm | Provider::Listenbrainz => "pending",
             Provider::Starlisten => "queued",
         };
-        self.conn.execute(
-            "INSERT OR IGNORE INTO scrobble_delivery(history_id,provider,state)
-             VALUES (?1,?2,?3)",
+        Ok(conn.execute(
+            "INSERT INTO scrobble_delivery(history_id,provider,state)
+             VALUES (?1,?2,?3) ON CONFLICT(history_id,provider) DO NOTHING",
             params![id, provider.key(), state],
-        )?;
-        Ok(())
+        )? == 1)
     }
 
     fn pending(&self, provider: Provider) -> Result<Vec<Submission>> {
@@ -666,7 +672,7 @@ enum Message {
         /// same revision, so it must not suppress it.
         suppress_revision: bool,
     },
-    Enabled(Provider, bool),
+    Enabled(Provider, bool, Instant),
     Retry,
     Shutdown,
 }
@@ -690,7 +696,9 @@ impl Control {
     }
 
     pub fn set_enabled(&self, provider: Provider, enabled: bool) {
-        let _ = self.tx.send(Message::Enabled(provider, enabled));
+        let _ = self
+            .tx
+            .send(Message::Enabled(provider, enabled, Instant::now()));
     }
 }
 
@@ -719,9 +727,10 @@ impl Handle {
         }
     }
 
-    pub fn spawn(enabled: Scrobble) -> Result<Self> {
+    pub fn spawn(enabled: Scrobble, index: Option<std::path::PathBuf>) -> Result<Self> {
         // Open synchronously so startup reports an unusable activity store.
-        let store = Store::open()?;
+        let mut store = Store::open()?;
+        store.index = index;
         store.reap_stale()?;
         let (tx, rx) = unbounded();
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
@@ -819,6 +828,7 @@ struct Active {
     state: PlayState,
     local_play: bool,
     queued: Scrobble,
+    starlisten: starlisten::Qualification,
     now_playing: Scrobble,
     last_checkpoint: Instant,
 }
@@ -891,6 +901,7 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: Scrobble, out: Arc<Mute
                                         state,
                                         local_play: false,
                                         queued: Scrobble::default(),
+                                        starlisten: starlisten::Qualification::default(),
                                         now_playing: Scrobble::default(),
                                         last_checkpoint: at,
                                     })
@@ -925,7 +936,14 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: Scrobble, out: Arc<Mute
                 }
                 finish_active(&store, &mut active, "skipped", false, enabled);
             }
-            Ok(Message::Enabled(p, on)) => {
+            Ok(Message::Enabled(Provider::Starlisten, on, at)) => {
+                // Settle the interval under the old switch, even if the
+                // threshold fell between playback observations.
+                accrue(active.as_mut(), at);
+                qualify(&store, active.as_mut(), enabled);
+                enabled.starlisten = on;
+            }
+            Ok(Message::Enabled(p, on, _)) => {
                 enabled.set(p, on);
                 qualify(&store, active.as_mut(), enabled);
             }
@@ -1016,8 +1034,7 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
         }
     }
     announce_now_playing(a, enabled);
-    let network_ok = a.duration_ms.is_some_and(|d| d > 30_000)
-        && a.listened_ms >= local_threshold(a.duration_ms)
+    let network_ok = a.listened_ms >= local_threshold(a.duration_ms)
         && a.item
             .artist
             .as_deref()
@@ -1026,9 +1043,15 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
             .title
             .as_deref()
             .is_some_and(|v| !v.trim().is_empty());
-    if network_ok {
+    if let Some(duration_ms) = a.duration_ms.filter(|&d| d > 30_000 && network_ok) {
         for p in Provider::ALL {
-            if enabled.enabled(p) && !a.queued.enabled(p) && store.queue(a.id, p).is_ok() {
+            if p == Provider::Starlisten {
+                a.starlisten
+                    .qualify(store, a.id, &a.item, duration_ms, enabled.starlisten);
+            } else if enabled.enabled(p)
+                && !a.queued.enabled(p)
+                && Store::insert_delivery(&store.conn, a.id, p).is_ok()
+            {
                 a.queued.set(p, true);
             }
         }
@@ -1574,11 +1597,12 @@ mod tests {
     use super::*;
 
     mod eligibility;
+    mod new_plays;
 
     fn memory_store() -> Store {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate_schema(&mut conn).unwrap();
-        Store { conn }
+        Store { conn, index: None }
     }
 
     #[test]
@@ -1589,12 +1613,12 @@ mod tests {
         item.title = Some("Title".into());
         for i in 0..55 {
             let id = store.start(&item, Some(180_000), i).unwrap();
-            store.queue(id, Provider::Lastfm).unwrap();
+            Store::insert_delivery(&store.conn, id, Provider::Lastfm).unwrap();
         }
         let id = store.start(&item, Some(180_000), 56).unwrap();
         for p in Provider::ALL {
-            store.queue(id, p).unwrap();
-            store.queue(id, p).unwrap();
+            Store::insert_delivery(&store.conn, id, p).unwrap();
+            Store::insert_delivery(&store.conn, id, p).unwrap();
         }
         store
             .conn

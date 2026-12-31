@@ -117,12 +117,12 @@ fn only_the_owner_can_drain_pending_or_queue_a_listen() {
         let store = memory_store();
         let id = store.start(&item, Some(180_000), 1).unwrap();
         for provider in Provider::ALL {
-            store.queue(id, provider).unwrap();
+            Store::insert_delivery(&store.conn, id, provider).unwrap();
         }
         let rows = replay(
             store,
             vec![
-                Message::Enabled(Provider::Lastfm, true),
+                Message::Enabled(Provider::Lastfm, true, start),
                 observe(false, 0),
                 Message::Retry,
                 observe(false, 90),

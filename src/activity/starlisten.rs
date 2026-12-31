@@ -1,8 +1,160 @@
-//! Verify write access without creating a listen or changing presence.
+//! Verify write access and stage newly qualified owner plays locally.
 //! Keep the verified origin, account and device together with the token.
 use anyhow::{ensure, Result};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use super::{Provider, QueueItem, Store};
+
+// Local snapshot, never a request body. Keep routing separate from tags.
+// A play earned without verified credentials has no automatic destination.
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE starlisten_event (
+        history_id INTEGER PRIMARY KEY REFERENCES play_history(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL UNIQUE,
+        server TEXT, owner_id TEXT, device_id TEXT,
+        started_at INTEGER NOT NULL,
+        artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT,
+        duration_ms INTEGER NOT NULL CHECK(duration_ms > 30000),
+        recording_mbid TEXT, release_mbid TEXT, artist_mbid TEXT,
+        source TEXT NOT NULL DEFAULT 'staramp',
+        CHECK ((server IS NULL AND owner_id IS NULL AND device_id IS NULL)
+            OR (server IS NOT NULL AND owner_id IS NOT NULL AND device_id IS NOT NULL))
+    );";
+
+#[derive(Default)]
+pub(super) enum Qualification {
+    #[default]
+    Waiting,
+    Pending(Box<Event>),
+    Done,
+}
+
+impl Qualification {
+    // Called only after the network threshold. Decide once, even if the
+    // switch changes while this attempt is still playing or paused.
+    pub(super) fn qualify(
+        &mut self,
+        store: &Store,
+        id: i64,
+        item: &QueueItem,
+        duration_ms: i64,
+        enabled: bool,
+    ) {
+        if !enabled {
+            *self = Self::Done;
+            return;
+        }
+        if matches!(self, Self::Waiting) {
+            let credentials = super::Credentials::load().unwrap_or_default();
+            *self = Self::Pending(Box::new(Event::new(
+                &credentials.starlisten,
+                duration_ms,
+                MusicBrainz::lookup(store, item),
+            )));
+        }
+        if let Self::Pending(event) = self {
+            match event.queue(&store.conn, id) {
+                Ok(()) => *self = Self::Done,
+                Err(_) => tracing::warn!("cannot persist star/LISTEN event"),
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct MusicBrainz {
+    recording: Option<String>,
+    release: Option<String>,
+    artist: Option<String>,
+}
+
+impl MusicBrainz {
+    fn lookup(store: &Store, item: &QueueItem) -> Self {
+        // The playback index may be remote, missing or mid-rebuild.
+        let Some(path) = &store.index else {
+            return Self::default();
+        };
+        let Ok(db) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+            return Self::default();
+        };
+        let _ = db.busy_timeout(std::time::Duration::ZERO);
+        let sql = format!(
+            "SELECT COALESCE(t.mb_recording_id,b.mb_recording_id),
+                    COALESCE(t.mb_release_id,b.mb_release_id),
+                    COALESCE(t.mb_artist_id,b.mb_artist_id)
+             FROM track t {} WHERE t.uri=?1",
+            crate::library::browse::CUE_BACKING_JOIN
+        );
+        db.query_row(&sql, [item.uri.to_string()], |row| {
+            let id = |i: usize| {
+                row.get::<_, String>(i)
+                    .ok()
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                    .filter(|id| !id.is_nil())
+                    .map(|id| id.to_string())
+            };
+            Ok(Self {
+                recording: id(0),
+                release: id(1),
+                artist: id(2),
+            })
+        })
+        .unwrap_or_default()
+    }
+}
+
+pub(super) struct Event {
+    event_id: Uuid,
+    server: Option<String>,
+    owner_id: Option<String>,
+    device_id: Option<String>,
+    duration_ms: i64,
+    mb: MusicBrainz,
+}
+
+impl Event {
+    fn new(credentials: &Credentials, duration_ms: i64, mb: MusicBrainz) -> Self {
+        let verified = credentials.configured().then_some(credentials);
+        Self {
+            event_id: Uuid::new_v4(),
+            server: verified.map(|c| c.server.clone()),
+            owner_id: verified.map(|c| c.owner_id.clone()),
+            device_id: verified.map(|c| c.device_id.clone()),
+            duration_ms,
+            mb,
+        }
+    }
+
+    fn queue(&self, db: &Connection, id: i64) -> Result<()> {
+        let tx = db.unchecked_transaction()?;
+        // Never replace a snapshot or synthesize one for a legacy delivery.
+        if Store::insert_delivery(&tx, id, Provider::Starlisten)? {
+            let inserted = tx.execute(
+                "INSERT INTO starlisten_event
+                 (history_id,event_id,server,owner_id,device_id,started_at,artist,title,album,
+                  duration_ms,recording_mbid,release_mbid,artist_mbid)
+                 SELECT id,?2,?3,?4,?5,started_at,artist,title,album,?6,?7,?8,?9
+                 FROM play_history WHERE id=?1",
+                params![
+                    id,
+                    self.event_id.to_string(),
+                    self.server,
+                    self.owner_id,
+                    self.device_id,
+                    self.duration_ms,
+                    self.mb.recording,
+                    self.mb.release,
+                    self.mb.artist
+                ],
+            )?;
+            ensure!(inserted == 1, "missing star/LISTEN playback attempt");
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -112,6 +264,57 @@ fn agent() -> ureq::Agent {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn event_and_delivery_commit_together_and_first_snapshot_wins() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        super::super::migrate_schema(&mut conn).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.sqlite");
+        let db = Connection::open(&index).unwrap();
+        db.execute_batch("CREATE TABLE track(uri, file_id, cue_ordinal, mb_recording_id, mb_release_id, mb_artist_id);").unwrap();
+        let recording = Uuid::new_v4().to_string();
+        let release = Uuid::new_v4().to_string();
+        db.execute(
+            "INSERT INTO track VALUES('song.flac',1,NULL,?1,?2,'invalid')",
+            params![recording, release],
+        )
+        .unwrap();
+        let store = Store {
+            conn,
+            index: Some(index),
+        };
+        let mut item = QueueItem::new(crate::playlist::uri::TrackUri::parse("song.flac"));
+        item.artist = Some("Artist".into());
+        item.title = Some("Title".into());
+        let id = store.start(&item, None, 123).unwrap();
+        let event = Event::new(
+            &Credentials::default(),
+            180001,
+            MusicBrainz::lookup(&store, &item),
+        );
+        let db = &store.conn;
+        db.execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON starlisten_event
+            BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+        assert!(event.queue(db, id).is_err());
+        assert_eq!(store.recent(1).unwrap()[0].deliveries, 0);
+        db.execute_batch("DROP TRIGGER fail").unwrap();
+        event.queue(db, id).unwrap();
+        let replacement = Event::new(&Credentials::default(), 240000, MusicBrainz::default());
+        replacement.queue(db, id).unwrap();
+        assert_eq!(store.recent(1).unwrap()[0].deliveries, 1);
+        assert!(db
+            .prepare(
+                "SELECT 1 FROM starlisten_event WHERE event_id=?1 AND duration_ms=180001
+                AND recording_mbid=?2 AND release_mbid=?3 AND artist_mbid IS NULL"
+            )
+            .unwrap()
+            .exists(params![event.event_id.to_string(), recording, release])
+            .unwrap());
+    }
 
     #[test]
     fn accepts_only_a_server_origin_and_never_redirects_credentials() {

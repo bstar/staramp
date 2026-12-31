@@ -1,4 +1,4 @@
-//! Opt-in HTTPS media service. No player, IPC, provider or UI startup.
+//! Opt-in HTTPS media service. No desktop player, IPC or UI startup.
 mod catalog;
 pub mod devices;
 mod http;
@@ -108,6 +108,7 @@ pub fn serve(opts: Options) -> Result<()> {
             let listener = TcpListener::bind(opts.bind)
                 .await
                 .context("binding media server")?;
+            let _delivery = crate::activity::mobile::spawn()?;
             println!("https://{}", listener.local_addr()?);
             let slots = Arc::new(Semaphore::new(32));
             loop {

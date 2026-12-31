@@ -210,12 +210,20 @@ struct Presence {
 
 #[derive(Default)]
 pub(super) struct Channel {
-    pending: Option<(Attempt, Receiver<Reply>)>,
+    mobile: bool,
+    pending: Option<(Attempt, Receiver<Reply>, Option<std::fs::File>)>,
     presence: Option<Presence>,
     reconnect: Option<Instant>,
 }
 
 impl Channel {
+    pub(super) fn mobile() -> Self {
+        Self {
+            mobile: true,
+            ..Self::default()
+        }
+    }
+
     fn presence_update(
         &mut self,
         active: Option<&Active>,
@@ -256,7 +264,7 @@ impl Channel {
     }
 
     fn poll(&mut self, db: &Connection) -> Result<()> {
-        if let Some((attempt, rx)) = &self.pending {
+        if let Some((attempt, rx, _lease)) = &self.pending {
             let result = match rx.try_recv() {
                 Err(crossbeam_channel::TryRecvError::Empty) => return Ok(()),
                 Ok(Ok(items)) if items.len() == attempt.ids.len() => Ok(items),
@@ -288,11 +296,27 @@ impl Channel {
             return Ok(());
         }
         let key = provider.key();
+        // Desktop and host own disjoint rows but share provider-wide pauses.
+        // Also exclude a second host on another port until the reply commits.
+        let lease = if let Some(path) = db.path().filter(|p| !p.is_empty()) {
+            let file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(std::path::Path::new(path).with_extension(format!("{key}.lock")))?;
+            match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
         if !credentials.configured(provider) {
             self.presence = None;
             if provider != Provider::Starlisten {
                 db.execute("UPDATE scrobble_delivery SET state='retry',last_error='authentication required'
-                            WHERE provider=?1 AND state='pending'", [key])?;
+                            WHERE provider=?1 AND state='pending'
+                            AND EXISTS (SELECT 1 FROM mobile_receipt m WHERE m.history_id=scrobble_delivery.history_id)=?2", params![key, self.mobile])?;
             }
             return Ok(());
         }
@@ -328,7 +352,7 @@ impl Channel {
         } else if !enabled {
             return Ok(());
         } else if provider == Provider::Starlisten {
-            let Some(batch) = credentials.starlisten.pending(db, now)? else {
+            let Some(batch) = credentials.starlisten.pending(db, now, self.mobile)? else {
                 return Ok(());
             };
             (
@@ -336,7 +360,7 @@ impl Channel {
                 Job::Starlisten(wire::Request::Batch(batch)),
             )
         } else {
-            let batch = store.pending(provider)?;
+            let batch = store.pending(provider, self.mobile)?;
             if batch.is_empty() {
                 return Ok(());
             }
@@ -355,6 +379,7 @@ impl Channel {
                 ids,
             },
             rx,
+            lease,
         ));
         Ok(())
     }

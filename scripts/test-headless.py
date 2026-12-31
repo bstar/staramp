@@ -558,6 +558,55 @@ FILE "private.wav" WAVE
         assert not activity.exists()
         print("Verified isolated queues, library, playback and named remote session boundaries")
 
+        # Test host intake without ever configuring a real outgoing transport.
+        providers.unlink()
+        config = data / "config.toml"
+        original = config.read_text()
+        enabled = original
+        for provider_name in ("lastfm", "listenbrainz", "starlisten"):
+            enabled = enabled.replace(provider_name + " = false", provider_name + " = true")
+        config.write_text(enabled)
+        track = pages("search?q=test+flac")[0]
+        event = dict(device_id=request("devices", tokens=other)["device_id"],
+                     occurrence_id=str(uuid.uuid4()), track_id=track["id"],
+                     started_at=int(time.time()) - 200, listened_ms=75000)
+
+        def listen(status=200, who=other, **changes):
+            return request("listens", status, {**event, **changes}, who, "POST")
+
+        for device in (reader, remote, (token,), player):
+            assert listen(403, device) == "forbidden"
+        assert listen(400, occurrence_id=str(uuid.UUID(int=0))) == "bad_request"
+        assert listen(400, title="invented") == "bad_request"
+        assert listen(404, track_id="missing") == "not_found"
+        assert listen(422, track_id=ids[0]) == "ineligible"
+        assert listen(422, listened_ms=74999) == "ineligible"
+        assert listen(422, started_at=int(time.time()) + 60) == "ineligible"
+        # Discard the reply. Confirm the commit independently, then race retries.
+        lost = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=10)
+        lost.request("POST", "/v1/listens", json.dumps(event),
+                     {"Authorization": "Bearer " + other[0], "Content-Type": "application/json"})
+        assert lost.getresponse().status == 200
+        lost.close()
+        with sqlite3.connect(activity) as connection:
+            [(event_id,)] = connection.execute("SELECT event_id FROM mobile_receipt")
+        connection.close()
+        expected = dict(device_id=event["device_id"], occurrence_id=event["occurrence_id"],
+                        event_id=event_id)
+        with ThreadPoolExecutor(4) as workers:
+            assert list(workers.map(lambda _: listen(), range(4))) == [expected] * 4
+        assert listen(409, listened_ms=75001) == "occurrence_conflict"
+        assert listen(409, track_id=ids[0]) == "occurrence_conflict"
+        # Verify the actual host worker sees the legacy rows even without credentials.
+        deadline = time.monotonic() + 6
+        with sqlite3.connect(activity) as connection:
+            while connection.execute("SELECT count(*) FROM scrobble_delivery WHERE state='retry'").fetchone()[0] != 2:
+                assert time.monotonic() < deadline
+                time.sleep(.1)
+        connection.close()
+        config.write_text(original)
+        print("Verified qualified playback-only intake, lost receipt, concurrent retries and conflicts")
+
         # Ensure a slow request cannot retain permission across revocation.
         pending = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=10)
         payload = json.dumps({"revision": 2, "queue": []}).encode()
@@ -593,7 +642,33 @@ FILE "private.wav" WAVE
         assert len(manage("list").splitlines()) == 2
         stored = db.read_bytes()
         assert all(value.encode() not in stored for value in sensitive)
-        assert not activity.exists()
+        assert listen(401, player, device_id=me["device_id"]) == "unauthorized"
+        assert listen() == expected
+        with sqlite3.connect(activity) as connection:
+            assert connection.execute("SELECT artist,title,listened_ms FROM play_history").fetchall() == [
+                ("Signal", "Test flac", 75000)]
+            assert connection.execute("SELECT play_count,total_played_ms FROM track_stat").fetchall() == [(1, 75000)]
+            assert connection.execute("SELECT provider FROM scrobble_delivery ORDER BY provider").fetchall() == [
+                ("lastfm",), ("listenbrainz",), ("starlisten",)]
+            assert connection.execute("SELECT event_id FROM starlisten_event").fetchall() == [(event_id,)]
+        connection.close()
+        print("Verified one history entry and three independent deliveries across restart and settings changes")
+        # Race first submissions with all switches off. Removing the track
+        # afterwards must not invalidate either of the saved receipts.
+        replay_id = str(uuid.uuid4())
+        with ThreadPoolExecutor(4) as workers:
+            receipts = list(workers.map(lambda _: listen(occurrence_id=replay_id), range(4)))
+        assert receipts == [receipts[0]] * 4 and receipts[0]["event_id"] != event_id
+        fixtures["flac"][0].unlink()
+        scan()
+        request("tracks/" + track["id"], 404, tokens=reader)
+        assert listen() == expected
+        assert listen(occurrence_id=replay_id) == receipts[0]
+        with sqlite3.connect(activity) as connection:
+            assert connection.execute("SELECT count(*) FROM play_history").fetchone() == (2,)
+            assert connection.execute("SELECT count(*) FROM scrobble_delivery").fetchone() == (3,)
+        connection.close()
+        print("Verified concurrent first submissions, disabled providers and retry after removal")
         print("Verified live and persistent revocation, credential hashes and fresh session IDs")
     finally:
         stop()

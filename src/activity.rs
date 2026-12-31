@@ -20,6 +20,7 @@ use crate::config::Scrobble;
 use crate::playlist::queue::QueueItem;
 
 mod delivery;
+pub(crate) mod mobile;
 pub mod starlisten;
 use delivery::{Failure, Outcome};
 
@@ -284,6 +285,10 @@ fn migrate_schema(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(delivery::SCHEMA)?;
         tx.pragma_update(None, "user_version", 5)?;
     }
+    if version < 6 {
+        tx.execute_batch(mobile::SCHEMA)?;
+        tx.pragma_update(None, "user_version", 6)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -364,7 +369,16 @@ impl Store {
     }
 
     fn start(&self, item: &QueueItem, duration_ms: Option<i64>, now: i64) -> Result<i64> {
-        self.conn.execute(
+        Self::insert_history(&self.conn, item, duration_ms, now)
+    }
+
+    fn insert_history(
+        db: &Connection,
+        item: &QueueItem,
+        duration_ms: Option<i64>,
+        now: i64,
+    ) -> Result<i64> {
+        db.execute(
             "INSERT INTO play_history
              (uri, artist, title, album, year, album_artist, track_no, started_at,
               duration_ms, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?8)",
@@ -380,7 +394,7 @@ impl Store {
                 duration_ms
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(db.last_insert_rowid())
     }
 
     fn checkpoint(&self, id: i64, listened_ms: i64, duration_ms: Option<i64>) -> Result<()> {
@@ -461,16 +475,17 @@ impl Store {
         )? == 1)
     }
 
-    fn pending(&self, provider: Provider) -> Result<Vec<Submission>> {
+    fn pending(&self, provider: Provider, mobile: bool) -> Result<Vec<Submission>> {
         let now = crate::library::db::now_secs();
         let mut stmt = self.conn.prepare(
             "SELECT h.id,h.artist,h.title,h.album,h.album_artist,h.track_no,
                     h.duration_ms,h.started_at,d.state='single'
              FROM scrobble_delivery d JOIN play_history h ON h.id=d.history_id
              WHERE d.provider=?2 AND d.state IN ('pending','retry','single') AND d.next_retry_at<=?1
+               AND EXISTS (SELECT 1 FROM mobile_receipt WHERE history_id=h.id)=?3
              ORDER BY h.started_at,h.id LIMIT 50",
         )?;
-        let rows = stmt.query_map(params![now, provider.key()], |r| {
+        let rows = stmt.query_map(params![now, provider.key(), mobile], |r| {
             Ok(Submission {
                 id: r.get(0)?,
                 artist: r.get(1)?,
@@ -984,7 +999,7 @@ fn run_with(
                     send,
                 )
             } else {
-                continue;
+                channel.relinquish(&store)
             };
             if result.is_err() {
                 tracing::warn!(%provider, "cannot update delivery queue");
@@ -1006,6 +1021,16 @@ fn local_threshold(duration_ms: Option<i64>) -> i64 {
     duration_ms.map(|d| (d / 2).min(240_000)).unwrap_or(240_000)
 }
 
+fn network_duration(item: &QueueItem, duration: Option<i64>, listened: i64) -> Option<i64> {
+    duration.filter(|&d| {
+        d > 30_000
+            && listened >= local_threshold(duration)
+            && [&item.artist, &item.title]
+                .iter()
+                .all(|s| s.as_deref().is_some_and(|v| !v.trim().is_empty()))
+    })
+}
+
 fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
     let Some(a) = active else { return };
     if !a.local_play && a.listened_ms >= local_threshold(a.duration_ms) {
@@ -1020,16 +1045,7 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
             a.local_play = true;
         }
     }
-    let network_ok = a.listened_ms >= local_threshold(a.duration_ms)
-        && a.item
-            .artist
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty())
-        && a.item
-            .title
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty());
-    if let Some(duration_ms) = a.duration_ms.filter(|&d| d > 30_000 && network_ok) {
+    if let Some(duration_ms) = network_duration(&a.item, a.duration_ms, a.listened_ms) {
         for p in Provider::ALL {
             if p == Provider::Starlisten {
                 a.starlisten
@@ -1556,8 +1572,8 @@ mod tests {
             )
             .unwrap();
         store.retry_all().unwrap();
-        assert_eq!(store.pending(Provider::Lastfm).unwrap().len(), 50);
-        let batch = store.pending(Provider::Listenbrainz).unwrap();
+        assert_eq!(store.pending(Provider::Lastfm, false).unwrap().len(), 50);
+        let batch = store.pending(Provider::Listenbrainz, false).unwrap();
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, id);
         let mut credentials = Credentials::default();
@@ -1574,7 +1590,11 @@ mod tests {
             )
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !store.pending(Provider::Listenbrainz).unwrap().is_empty() {
+        while !store
+            .pending(Provider::Listenbrainz, false)
+            .unwrap()
+            .is_empty()
+        {
             assert!(Instant::now() < deadline);
             channel.relinquish(&store).unwrap();
             thread::yield_now();

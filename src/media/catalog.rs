@@ -120,6 +120,8 @@ pub struct Track {
     pub search: String,
     #[serde(skip)]
     pub source: Source,
+    #[serde(skip)]
+    pub item: crate::playlist::queue::QueueItem,
 }
 
 fn id(kind: &str, fields: &[&str]) -> String {
@@ -151,7 +153,7 @@ impl Catalog {
         // The player rounds duration to seconds. Keep exact milliseconds
         // and the backing file's identity, including for virtual CUE tracks.
         let mut stmt = db.conn.prepare(
-            "SELECT t.uri,t.duration_ms,t.artist,f.rel_path,f.size,f.mtime_ns
+            "SELECT t.uri,t.duration_ms,t.artist,f.rel_path,f.size,f.mtime_ns,t.album
              FROM track t JOIN file f ON f.id=t.file_id WHERE t.hidden=0",
         )?;
         let mut files = stmt
@@ -164,6 +166,7 @@ impl Catalog {
                         r.get::<_, String>(3)?,
                         r.get::<_, i64>(4)?,
                         r.get::<_, i64>(5)?,
+                        r.get::<_, Option<String>>(6)?,
                     ),
                 ))
             })?
@@ -191,7 +194,7 @@ impl Catalog {
                 for ti in album.tracks.clone() {
                     let track = &model.tracks[ti as usize];
                     let uri = track.uri().to_string();
-                    let (duration_ms, tagged_artist, file, size, modified) = files
+                    let (duration_ms, tagged_artist, file, size, modified, tagged_album) = files
                         .remove(&uri)
                         .ok_or_else(|| anyhow::anyhow!("missing backing file in index"))?;
                     let track_id = id(
@@ -211,6 +214,10 @@ impl Catalog {
                         .artist
                         .as_deref()
                         .filter(|s| Some(*s) == tagged_artist.as_deref());
+                    // Do not submit inferred directory or sibling metadata.
+                    let mut item = track.item.clone();
+                    item.artist = performer.map(str::to_owned);
+                    item.album = tagged_album;
                     let performer = label(performer.unwrap_or_default(), false, &name);
                     let search =
                         format!("{name}\n{title}\n{performer}\n{track_title}").to_lowercase();
@@ -221,6 +228,7 @@ impl Catalog {
                         album_id: album_id.clone(),
                         duration_ms: duration_ms.filter(|n| *n > 0),
                         search,
+                        item,
                         source: Source {
                             root: root.clone(),
                             rel: file.clone(),
@@ -345,6 +353,9 @@ mod tests {
                     album_id: String::new(),
                     duration_ms,
                     search: String::new(),
+                    item: crate::playlist::queue::QueueItem::new(
+                        crate::playlist::uri::TrackUri::parse(id),
+                    ),
                     source: Source {
                         root: Arc::default(),
                         rel: String::new(),

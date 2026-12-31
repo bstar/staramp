@@ -27,8 +27,8 @@ static PRIVATE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("valid private tag pattern")
 });
 
-fn public_tag(tag: &str, token: &str) -> bool {
-    !PRIVATE.is_match(tag) && !tag.contains(token)
+pub(super) fn public_tag(tag: &str, token: &str) -> bool {
+    !PRIVATE.is_match(tag) && (token.is_empty() || !tag.contains(token))
 }
 
 #[derive(Serialize)]
@@ -79,7 +79,12 @@ pub(in crate::activity) struct Batch {
 }
 
 impl Credentials {
-    pub(in crate::activity) fn pending(&self, db: &Connection, now: i64) -> Result<Option<Batch>> {
+    pub(in crate::activity) fn pending(
+        &self,
+        db: &Connection,
+        now: i64,
+        mobile: bool,
+    ) -> Result<Option<Batch>> {
         let mut stmt = db.prepare_cached(
             "SELECT e.history_id,e.event_id,e.device_id,
                     strftime('%Y-%m-%dT%H:%M:%SZ',e.started_at,'unixepoch'),
@@ -88,9 +93,16 @@ impl Credentials {
              FROM scrobble_delivery d JOIN starlisten_event e USING(history_id)
              WHERE d.provider='starlisten' AND d.state IN ('queued','single')
                AND d.next_retry_at<=?1 AND e.server=?2 AND e.owner_id=?3 AND e.device_id=?4
+               AND EXISTS (SELECT 1 FROM mobile_receipt WHERE history_id=e.history_id)=?5
              ORDER BY e.started_at,e.history_id LIMIT 50",
         )?;
-        let mut rows = stmt.query(params![now, self.server, self.owner_id, self.device_id])?;
+        let mut rows = stmt.query(params![
+            now,
+            self.server,
+            self.owner_id,
+            self.device_id,
+            mobile
+        ])?;
         let mut batch = Batch {
             ids: Vec::new(),
             event_ids: Vec::new(),

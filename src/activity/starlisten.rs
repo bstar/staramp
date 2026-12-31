@@ -107,7 +107,7 @@ impl MusicBrainz {
 }
 
 pub(super) struct Event {
-    event_id: Uuid,
+    pub(super) event_id: Uuid,
     server: Option<String>,
     owner_id: Option<String>,
     device_id: Option<String>,
@@ -135,10 +135,25 @@ impl Event {
         }
     }
 
+    pub(super) fn mobile(
+        store: &Store,
+        item: &QueueItem,
+        duration: i64,
+        credentials: &Credentials,
+    ) -> Self {
+        Self::new(credentials, duration, MusicBrainz::lookup(store, item))
+    }
+
     fn queue(&self, db: &Connection, id: i64) -> Result<()> {
         let tx = db.unchecked_transaction()?;
+        self.insert(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn insert(&self, tx: &Connection, id: i64) -> Result<()> {
         // Never replace a snapshot or synthesize one for a legacy delivery.
-        if Store::insert_delivery(&tx, id, Provider::Starlisten)? {
+        if Store::insert_delivery(tx, id, Provider::Starlisten)? {
             let inserted = tx.execute(
                 "INSERT INTO starlisten_event
                  (history_id,event_id,server,owner_id,device_id,started_at,artist,title,album,
@@ -159,7 +174,6 @@ impl Event {
             )?;
             ensure!(inserted == 1, "missing star/LISTEN playback attempt");
         }
-        tx.commit()?;
         Ok(())
     }
 }
@@ -206,6 +220,10 @@ pub fn origin(input: &str) -> Result<String> {
 }
 
 impl Credentials {
+    pub(super) fn public_tag(&self, tag: &str) -> bool {
+        wire::public_tag(tag, &self.token)
+    }
+
     pub(super) fn configured(&self) -> bool {
         valid_token(&self.token)
             && valid_id(&self.owner_id)

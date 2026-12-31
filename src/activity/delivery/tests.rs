@@ -58,9 +58,19 @@ fn states(store: &Store) -> Vec<String> {
 // Use the real serializer, HTTP client and receipt parser against loopback.
 // A missing status deliberately withholds headers past the client deadline.
 fn exchange(store: &Store, c: &Credentials, status: u16, statuses: &[&str]) -> (Value, Reply) {
+    exchange_from(store, c, status, statuses, false)
+}
+
+fn exchange_from(
+    store: &Store,
+    c: &Credentials,
+    status: u16,
+    statuses: &[&str],
+    mobile: bool,
+) -> (Value, Reply) {
     let batch = c
         .starlisten
-        .pending(&store.conn, now_secs())
+        .pending(&store.conn, now_secs(), mobile)
         .unwrap()
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -154,12 +164,12 @@ fn timeout_restart_mixed_receipts_and_private_rows() {
     attempt.record(&store.conn, now, &reply).unwrap();
     assert!(creds
         .starlisten
-        .pending(&store.conn, now + 29)
+        .pending(&store.conn, now + 29, false)
         .unwrap()
         .is_none());
     assert!(creds
         .starlisten
-        .pending(&store.conn, now + 30)
+        .pending(&store.conn, now + 30, false)
         .unwrap()
         .is_some());
     store
@@ -171,7 +181,7 @@ fn timeout_restart_mixed_receipts_and_private_rows() {
     let store = open(&path);
     assert!(creds
         .starlisten
-        .pending(&store.conn, now)
+        .pending(&store.conn, now, false)
         .unwrap()
         .is_none());
     store.retry_all().unwrap();
@@ -195,7 +205,7 @@ fn timeout_restart_mixed_receipts_and_private_rows() {
     );
     assert!(creds
         .starlisten
-        .pending(&store.conn, now)
+        .pending(&store.conn, now, false)
         .unwrap()
         .is_none());
 }
@@ -271,7 +281,7 @@ fn rate_limit_backoff_and_authentication_survive_reopen_and_manual_retry() {
         let other: Credentials = serde_json::from_value(other).unwrap();
         assert!(other
             .starlisten
-            .pending(&store.conn, now_secs())
+            .pending(&store.conn, now_secs(), false)
             .unwrap()
             .is_none());
     }
@@ -306,7 +316,7 @@ fn request_rejection_splits_batch_and_lastfm_ignores_only_one_row() {
     assert_eq!(
         creds
             .starlisten
-            .pending(&store.conn, now)
+            .pending(&store.conn, now, false)
             .unwrap()
             .unwrap()
             .ids,
@@ -318,7 +328,7 @@ fn request_rejection_splits_batch_and_lastfm_ignores_only_one_row() {
     assert_eq!(
         creds
             .starlisten
-            .pending(&store.conn, now)
+            .pending(&store.conn, now, false)
             .unwrap()
             .unwrap()
             .ids,
@@ -449,7 +459,7 @@ fn stalled_upload_does_not_block_playback_other_providers_or_shutdown() {
     );
     let pending = credentials
         .starlisten
-        .pending(&reopened.conn, now_secs())
+        .pending(&reopened.conn, now_secs(), false)
         .unwrap()
         .unwrap();
     attempt(&credentials, pending.ids)
@@ -495,7 +505,7 @@ fn service_replay_after_lost_acknowledgement() {
     let submit = |s: &Store| {
         let batch = creds
             .starlisten
-            .pending(&s.conn, now_secs())
+            .pending(&s.conn, now_secs(), false)
             .unwrap()
             .unwrap();
         assert_eq!(batch.ids.len(), 3);
@@ -523,4 +533,209 @@ fn service_replay_after_lost_acknowledgement() {
     ] {
         assert_eq!(creds.starlisten.send(&agent, request), Ok(vec![]));
     }
+}
+
+fn mobile_listen() -> mobile::Listen {
+    serde_json::from_value(json!({
+        "device_id": Uuid::new_v4().to_string(), "occurrence_id": Uuid::new_v4().to_string(),
+        "track_id": "t_recording", "started_at": 123, "listened_ms": 90000
+    }))
+    .unwrap()
+}
+
+#[test]
+fn mobile_receipt_commits_only_with_all_enabled_rows() {
+    let mut store = open(std::path::Path::new(":memory:"));
+    let creds = credentials();
+    let mut event = mobile_listen();
+    let enabled = Scrobble {
+        starlisten: true,
+        listenbrainz: true,
+        lastfm: false,
+    };
+    let record = |s: &mut Store, event: &mobile::Listen, track: &QueueItem, duration| {
+        event.record(s, track, duration, enabled, &creds)
+    };
+    for duration in [None, Some(30000), Some(180002), Some(600000)] {
+        assert_eq!(
+            record(&mut store, &event, &item(), duration).unwrap(),
+            mobile::Receipt::Ineligible
+        );
+    }
+    for title in [None, Some(" "), Some("/private/song.flac")] {
+        let mut track = item();
+        track.title = title.map(String::from);
+        assert_eq!(
+            record(&mut store, &event, &track, Some(180000)).unwrap(),
+            mobile::Receipt::Ineligible
+        );
+    }
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON starlisten_event
+        BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+    assert!(record(&mut store, &event, &item(), Some(180000)).is_err());
+    for table in [
+        "play_history",
+        "track_stat",
+        "scrobble_delivery",
+        "mobile_receipt",
+        "starlisten_event",
+    ] {
+        assert!(!store
+            .conn
+            .prepare(&format!("SELECT 1 FROM {table}"))
+            .unwrap()
+            .exists([])
+            .unwrap());
+    }
+    store.conn.execute_batch("DROP TRIGGER fail").unwrap();
+    let first = record(&mut store, &event, &item(), Some(180000)).unwrap();
+    assert!(matches!(first, mobile::Receipt::Accepted(_)));
+    assert_eq!(
+        record(&mut store, &event, &item(), Some(180000)).unwrap(),
+        first
+    );
+    // A different device can independently choose the same local occurrence.
+    event.device_id = Uuid::new_v4().to_string();
+    let second = record(&mut store, &event, &item(), Some(180000)).unwrap();
+    assert_ne!(first, second);
+    event.occurrence_id = Uuid::new_v4().to_string();
+    let replay = record(&mut store, &event, &item(), Some(180000)).unwrap();
+    assert_ne!(second, replay);
+    assert_eq!(store.recent(10).unwrap().len(), 3);
+    assert!(store
+        .recent(10)
+        .unwrap()
+        .iter()
+        .all(|row| row.deliveries == 2));
+    assert!(store.pending(Provider::Lastfm, true).unwrap().is_empty());
+}
+
+#[test]
+fn mobile_offline_provider_recovers_without_resubmitting_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.sqlite");
+    let mut store = open(&path);
+    let creds = Arc::new(credentials());
+    let desktop = queue(&store, &creds, "desktop");
+    for provider in [Provider::Lastfm, Provider::Listenbrainz] {
+        Store::insert_delivery(&store.conn, desktop, provider).unwrap();
+    }
+    let enabled = Scrobble {
+        starlisten: true,
+        lastfm: true,
+        listenbrainz: true,
+    };
+    let listen = mobile_listen();
+    let receipt = listen
+        .record(&mut store, &item(), Some(180000), enabled, &creds)
+        .unwrap();
+    let mobile::Receipt::Accepted(event_id) = &receipt else {
+        panic!()
+    };
+    let mobile = store.recent(1).unwrap()[0].id;
+    assert_ne!(desktop, mobile);
+
+    // Hold a provider lease while another host tries the same row.
+    for provider in [Provider::Lastfm, Provider::Listenbrainz] {
+        let mut channel = Channel::mobile();
+        channel
+            .tick(&store, provider, true, creds.clone(), None, |_, _, job| {
+                let Job::Legacy(batch) = job else { panic!() };
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].title, "Étude");
+                Ok(vec![Outcome::Sent])
+            })
+            .unwrap();
+        let mut other = Channel::mobile();
+        other
+            .tick(
+                &store,
+                provider,
+                true,
+                creds.clone(),
+                None,
+                |_, _, _| panic!(),
+            )
+            .unwrap();
+        assert!(other.pending.is_none());
+        while channel.pending.is_some() {
+            channel.poll(&store.conn).unwrap();
+            thread::yield_now();
+        }
+        let desktop_batch = store.pending(provider, false).unwrap();
+        assert_eq!(desktop_batch.len(), 1);
+        assert_eq!(desktop_batch[0].id, desktop);
+    }
+    let (original, timeout) = exchange_from(&store, &creds, 0, &[], true);
+    assert_eq!(timeout, Err(Failure::Temporary(None)));
+    assert_eq!(original["listens"][0]["event_id"], *event_id);
+    let upload = attempt(&creds, vec![mobile]);
+    upload.record(&store.conn, now_secs(), &timeout).unwrap();
+    drop(store);
+
+    let mut store = open(&path);
+    assert_eq!(
+        listen
+            .record(
+                &mut store,
+                &item(),
+                Some(180000),
+                Scrobble::default(),
+                &creds
+            )
+            .unwrap(),
+        receipt
+    );
+    assert!(creds
+        .starlisten
+        .pending(&store.conn, now_secs(), true)
+        .unwrap()
+        .is_none());
+    store.retry_all().unwrap();
+    let (retry, reply) = exchange_from(&store, &creds, 200, &["duplicate"], true);
+    assert_eq!(original, retry);
+    upload.record(&store.conn, now_secs(), &reply).unwrap();
+    // Run both workers against the same database. Only the desktop play is left.
+    for provider in Provider::ALL {
+        let mut channel = Channel::default();
+        channel
+            .tick(&store, provider, true, creds.clone(), None, |_, _, _| {
+                Ok(vec![Outcome::Sent])
+            })
+            .unwrap();
+        assert_eq!(channel.pending.as_ref().unwrap().0.ids, [desktop]);
+        while channel.pending.is_some() {
+            channel.poll(&store.conn).unwrap();
+            thread::yield_now();
+        }
+        for mut idle in [Channel::mobile(), channel] {
+            idle.tick(
+                &store,
+                provider,
+                true,
+                creds.clone(),
+                None,
+                |_, _, _| panic!(),
+            )
+            .unwrap();
+            assert!(idle.pending.is_none());
+        }
+    }
+    let rows = store.recent(10).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.sent == 3 && row.deliveries == 3));
+    assert!(!store
+        .conn
+        .prepare(
+            "SELECT 1 FROM scrobble_delivery WHERE attempts !=
+        CASE WHEN history_id=?1 AND provider='starlisten' THEN 2 ELSE 1 END"
+        )
+        .unwrap()
+        .exists([mobile])
+        .unwrap());
 }

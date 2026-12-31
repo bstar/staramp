@@ -40,7 +40,7 @@ impl Access {
         if self.legacy == Some(digest) {
             return match path {
                 "/v1/queue" => Ok(AccessTo::Queue("legacy".into())),
-                "/v1/devices" => Err(FORBIDDEN),
+                "/v1/devices" | "/v1/listens" => Err(FORBIDDEN),
                 _ if path.starts_with("/v1/sessions/") || path.starts_with("/v1/streams/") => {
                     Err(FORBIDDEN)
                 }
@@ -68,6 +68,11 @@ impl Access {
             }
             return Ok(AccessTo::Devices(json!({"device_id":caller.id,
                 "permissions":caller.permissions, "items":items})));
+        }
+        if path == "/v1/listens" && method == Method::POST {
+            return can_play
+                .then_some(AccessTo::Listen(caller.id))
+                .ok_or(FORBIDDEN);
         }
         if path == "/v1/queue" {
             return can_play
@@ -116,6 +121,7 @@ enum AccessTo {
     Library,
     Devices(Value),
     Queue(String),
+    Listen(String),
     Stream,
     Session { owner: String, id: String },
 }
@@ -195,7 +201,11 @@ async fn dispatch(
     let control = parts.method == Method::POST
         && path.starts_with("/v1/sessions/")
         && path.ends_with("/control");
-    let payload = if pairing || control || (parts.method == Method::PUT && path == "/v1/queue") {
+    let payload = if pairing
+        || control
+        || (parts.method == Method::POST && path == "/v1/listens")
+        || (parts.method == Method::PUT && path == "/v1/queue")
+    {
         let mime = parts
             .headers
             .get(CONTENT_TYPE)
@@ -243,6 +253,39 @@ async fn dispatch(
         }
         if let AccessTo::Devices(result) = access {
             return Ok(json_response(200, result));
+        }
+        if let AccessTo::Listen(owner) = access {
+            use crate::activity::mobile::{Listen, Receipt};
+            let listen: Listen = serde_json::from_slice(&payload?).map_err(|_| INVALID)?;
+            if listen.device_id != owner {
+                return Err(FORBIDDEN);
+            }
+            if !listen.valid() {
+                return Err(INVALID);
+            }
+            let receipt = listen
+                .accept(|| {
+                    let catalog = host
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("catalog unavailable"))?
+                        .snapshot()?;
+                    Ok(catalog
+                        .tracks
+                        .get(&listen.track_id)
+                        .map(|t| (t.item.clone(), t.duration_ms)))
+                })
+                .map_err(|_| UNAVAILABLE)?;
+            return match receipt {
+                Receipt::Accepted(event_id) => Ok(json_response(
+                    200,
+                    json!({
+                        "device_id":owner, "occurrence_id":listen.occurrence_id, "event_id":event_id
+                    }),
+                )),
+                Receipt::Conflict => Err((409, "occurrence_conflict")),
+                Receipt::Missing => Err(MISSING),
+                Receipt::Ineligible => Err((422, "ineligible")),
+            };
         }
         let mut host = host.lock().map_err(|_| UNAVAILABLE)?;
         let catalog = host.snapshot().map_err(|_| UNAVAILABLE)?;

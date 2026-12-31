@@ -97,7 +97,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            5
+            6
         );
         assert!(!db
             .prepare("PRAGMA foreign_key_check")
@@ -126,7 +126,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
     // Recreate a v3 queue on the isolated copy. An earlier delivery has
     // no recorded account and must never inherit the new connection.
     db.execute_batch(
-        "DROP TABLE starlisten_event;
+        "DROP TABLE mobile_receipt; DROP TABLE starlisten_event;
          PRAGMA user_version=3;
          INSERT INTO scrobble_delivery(history_id,provider,state) VALUES(1,'starlisten','queued');",
     )

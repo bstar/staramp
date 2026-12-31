@@ -140,6 +140,14 @@ rpassword = "7"
 webbrowser = "1"
 discord-rich-presence = "1.1"
 
+# The opt-in media host uses HTTP/1 over TLS, with the same Rustls provider
+# as the HTTP client. Linux MPRIS shares the Tokio runtime dependency.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
 # Temporary files with unpredictable names, in the directory they will be
 # renamed into. `playlist_dir` is configurable and meant to be shared with
 # MPD, so it is the one place staramp writes that may not be private.
@@ -178,8 +186,6 @@ crossterm = { git = "https://github.com/crossterm-rs/crossterm", rev = "d4e9929f
 # mpris-server handles the fiddly parts -- the Seeked signal, batching
 # PropertiesChanged -- that hand-rolling on raw zbus would mean reimplementing.
 mpris-server = "0.10"
-# Only for zbus's async runtime. The audio path never touches it.
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 
 # Native decode path. Non-default features are deliberate: mp3, isomp4, aac and
 # alac are all gated off by default upstream.

@@ -14,7 +14,8 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 use tokio_rustls::rustls::{
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     ServerConfig,
@@ -67,6 +68,19 @@ fn legacy_token(path: &Path) -> Result<blake3::Hash> {
     Ok(blake3::hash(token.as_bytes()))
 }
 
+const IDLE: Duration = Duration::from_secs(30);
+
+struct Connection {
+    _permit: OwnedSemaphorePermit,
+    deadline: Mutex<Instant>,
+}
+
+impl Connection {
+    fn progress(&self) {
+        *self.deadline.lock().unwrap() = Instant::now() + IDLE;
+    }
+}
+
 pub fn serve(opts: Options) -> Result<()> {
     ensure!(
         private(opts.bind.ip()),
@@ -103,12 +117,16 @@ pub fn serve(opts: Options) -> Result<()> {
                 let Ok(permit) = slots.clone().try_acquire_owned() else {
                     continue;
                 };
-                let permit = Arc::new(permit);
+                let slot = Arc::new(Connection {
+                    _permit: permit,
+                    deadline: Mutex::new(Instant::now() + IDLE),
+                });
                 let acceptor = acceptor.clone();
                 let host = host.clone();
                 let auth = auth.clone();
                 tokio::spawn(async move {
                     // One bounded request per connection. Never log client input or TLS errors.
+                    let permit = slot.clone();
                     let connection = async move {
                         let Ok(tls) = acceptor.accept(stream).await else {
                             return;
@@ -122,7 +140,18 @@ pub fn serve(opts: Options) -> Result<()> {
                             .serve_connection(TokioIo::new(tls), service)
                             .await;
                     };
-                    let _ = tokio::time::timeout(Duration::from_secs(30), connection).await;
+                    // A long transfer keeps its slot only while the body advances.
+                    tokio::pin!(connection);
+                    loop {
+                        let deadline = *slot.deadline.lock().unwrap();
+                        if deadline <= Instant::now()
+                            || tokio::time::timeout_at(deadline, &mut connection)
+                                .await
+                                .is_ok()
+                        {
+                            break;
+                        }
+                    }
                 });
             }
         })

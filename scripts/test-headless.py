@@ -2,6 +2,7 @@
 """Exercise the real HTTPS host with an isolated scan and no display or device."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -12,8 +13,149 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
+import wave
 from urllib.parse import urlsplit
+
+
+def stream_fixtures(music):
+    fixtures = {}
+    for ext, mime in [("mp3", "audio/mpeg"), ("aac", "audio/aac"),
+                      ("m4a", "audio/mp4"), ("flac", "audio/flac")]:
+        path = music / f"private-signal.{ext}"
+        # More than a TCP send buffer so a paused reader holds a real transfer.
+        duration = "150" if ext == "flac" else "3"
+        options = ["-write_id3v2", "1"] if ext == "aac" else []
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "anoisesrc=r=44100:seed=17", "-t", duration, "-sample_fmt",
+                        "s16" if ext == "flac" else "fltp", *options,
+                        "-metadata", "artist=Signal", "-metadata", "album=Formats",
+                        "-metadata", f"title=Test {ext}", path], check=True)
+        fixtures[ext] = (path, mime)
+    return fixtures
+
+
+def check_streams(port, context, request, player, other, fixtures, cue, spans, pid, slow):
+    @contextmanager
+    def connect(track, device=player, status=200, **headers):
+        conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=20)
+        try:
+            conn.request("GET", "/v1/streams/" + track, headers={
+                "Authorization": "Bearer " + device[0], **headers})
+            with conn.getresponse() as response:
+                assert response.status == status, (track, response.status)
+                assert response.getheader("Cache-Control") == "private, no-store"
+                yield response
+        finally:
+            conn.close()
+
+    def fetch(track, status=200, **headers):
+        with connect(track, status=status, **headers) as response:
+            data = response.read()
+            assert len(data) == int(response.headers["Content-Length"])
+            return response.headers, data
+
+    before = [request("queue", tokens=d) for d in (player, other)]
+    request("streams/unknown", 404, tokens=player)
+    request("streams/../private", 404, tokens=player)
+    request("streams/" + spans[0] + "?path=bad", 400, tokens=player)
+    request("streams/" + spans[0], 401, tokens=())
+    tracks = {row["title"]: row["id"] for row in request("search?q=signal")["items"]}
+    for ext, (path, mime) in fixtures.items():
+        track = tracks["Test " + ext]
+        data = path.read_bytes()
+        headers, result = fetch(track)
+        assert headers["Content-Type"] == mime and result == data
+        assert headers["Accept-Ranges"] == "bytes" and headers["Vary"] == "Accept"
+        tag = headers["ETag"]
+        assert tag.startswith('"') and tag.endswith('"')
+        for spec, start, end in [("7-75", 7, 76), ("-13", len(data)-13, len(data)),
+                                 (f"{len(data)-19}-", len(data)-19, len(data)),
+                                 (f"{len(data)-1}-{len(data)+5}", len(data)-1, len(data))]:
+            h, part = fetch(track, 206, Range="bytes=" + spec, Accept=mime, **{"If-Range": tag})
+            assert part == data[start:end] and h["ETag"] == tag
+            assert h["Content-Range"] == f"bytes {start}-{end-1}/{len(data)}"
+        for spec in ["0-3,6-9", "7-6", "-0", f"{len(data)}-"]:
+            h, error = fetch(track, 416, Range="bytes=" + spec)
+            assert h["Content-Range"] == f"bytes */{len(data)}"
+            assert json.loads(error) == {"error": {"code": "bad_range"}}
+        _, error = fetch(track, 406, Accept="audio/unsupported")
+        assert json.loads(error)["error"]["code"] == "not_acceptable"
+        if ext != "flac":
+            assert fetch(track, Range="bytes=13-", **{"If-Range": '"old"'})[1] == data
+            wav, converted = fetch(track, Accept="audio/wav")
+            assert wav["Content-Type"] == "audio/wav" and wav["ETag"] != tag
+            assert converted.startswith(b"RIFF") and len(converted) > 250000
+            assert fetch(track, 206, Accept="audio/wav", Range="bytes=45-",
+                         **{"If-Range": wav["ETag"]})[1] == converted[45:]
+    print("Verified original MP3, ADTS AAC, MP4 AAC and FLAC bytes, ranges, validators and negotiation")
+
+    # Verify converted PCM against an independent decode, including the exact
+    # split between adjacent CUE tracks and a format switch during resume.
+    with wave.open(str(cue)) as image:
+        for track, frames in zip(spans, (44100, 66150)):
+            _, part = fetch(track)
+            assert part[44:] == image.readframes(frames)
+    flac = tracks["Test flac"]
+    original = fixtures["flac"][0]
+    data = original.read_bytes()
+    expected = subprocess.check_output(["ffmpeg", "-v", "error", "-i", original, "-f", "s16le", "-"])
+    h, pcm = fetch(flac, Accept="audio/flac;q=0, audio/*")
+    assert h["Content-Type"] == "audio/wav" and pcm[44:] == expected
+    assert fetch(flac, 206, Range="bytes=-73", Accept="audio/wav",
+                 **{"If-Range": h["ETag"]})[1] == pcm[-73:]
+    assert fetch(flac, Range="bytes=10-", **{"If-Range": h["ETag"]})[1] == data
+
+    def check_handles(count):
+        fds = Path(f"/proc/{pid}/fd")
+        if fds.is_dir():
+            for _ in range(100):
+                if sum(fd.resolve() == original for fd in fds.iterdir()) == count:
+                    return
+                time.sleep(0.02)
+            raise AssertionError(f"expected {count} active stream descriptors")
+
+    with connect(flac, other, 206, Range="bytes=30001-") as b:
+        with connect(flac) as a:
+            assert a.read(150001) == data[:150001]
+            assert b.read(20003) == data[30001:50004]
+            check_handles(2)
+            tag = a.headers["ETag"]
+        check_handles(1)
+        assert fetch(flac, 206, Range="bytes=-43")[1] == data[-43:]
+        with connect(flac, player, 206, Range="bytes=150001-", **{"If-Range": tag}) as resumed:
+            assert b.read(90001) == data[50004:140005]
+            assert resumed.read() == data[150001:]
+        pos = 140005
+        if slow:
+            for _ in range(32):
+                time.sleep(1)
+                assert b.read(131072) == data[pos:pos+131072]
+                pos += 131072
+        assert b.read() == data[pos:]
+    check_handles(0)
+    assert before == [request("queue", tokens=d) for d in (player, other)]
+    print("Verified PCM and CUE samples, cancellation, reconnect, independent offsets and unchanged queues")
+
+    outside = original.parents[1] / "outside.flac"
+    original.rename(outside)
+    original.symlink_to(outside)
+    request("streams/" + flac, 404, tokens=player)
+    original.unlink()
+    outside.rename(original)
+    # The same size and mtime alone must not allow an old partial response
+    # to be joined to a replacement file.
+    stat = original.stat()
+    replacement = original.with_suffix(".tmp")
+    replacement.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    replacement.replace(original)
+    new, full = fetch(flac, Range="bytes=-43", **{"If-Range": tag})
+    assert new["ETag"] != tag and full == original.read_bytes()
+    with original.open("ab") as changed:
+        changed.write(b"changed")
+    request("streams/" + flac, 404, tokens=player)
 
 
 def run(root, args):
@@ -30,10 +172,10 @@ def run(root, args):
         subprocess.run([args.staramp, "scan", "--force", music], env=env, check=True,
                        stdout=subprocess.DEVNULL)
 
-    def generate(path, *tags):
+    def generate(path, *tags, signal="anullsrc=r=44100:cl=mono"):
         path.parent.mkdir(parents=True, exist_ok=True)
         cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-               "anullsrc=r=44100:cl=mono", "-t", "2.5"]
+               signal, "-t", "2.5"]
         for tag in tags:
             cmd.extend(["-metadata", tag])
         subprocess.run([*cmd, path], check=True)
@@ -47,7 +189,7 @@ def run(root, args):
     first = song("Nightfall", 1, "First Star")
     song("Daylight", 1, "Sunrise")
     generate(music / "private-shelf" / "private-name - private-title.wav")
-    cue = generate(music / "private-disc" / "private.wav")
+    cue = generate(music / "private-disc" / "private.wav", signal="anoisesrc=r=44100:seed=42")
     cue.with_suffix(".cue").write_text("""PERFORMER "Still Water"
 TITLE "Solstice"
 FILE "private.wav" WAVE
@@ -227,6 +369,7 @@ FILE "private.wav" WAVE
         art.unlink()
         second.unlink()
         song("Daylight", 2, "Noon")
+        fixtures = stream_fixtures(music)
         scan()
         assert request("albums/" + night["id"])["artwork_id"] is None
         assert request("tracks/" + ids[1], 404) == "not_found"
@@ -314,8 +457,8 @@ FILE "private.wav" WAVE
         for device in [reader, player, (token,)]:
             request(session, 403, tokens=device)
             request(session + "/control", 403, pause, device, "POST")
-        # Only authorized callers reach the future stream/session handlers.
-        request(stream, 501, tokens=player)
+        check_streams(port, context, request, player, other, fixtures, cue, spans, host.pid, args.slow_stream)
+        assert not activity.exists()
         request(session + "/control", 501, pause, remote, "POST")
         request("sessions/" + own + "/control", 501, pause, player, "POST")
         print("Verified isolated queues, library, playback and named remote session boundaries")
@@ -364,6 +507,7 @@ FILE "private.wav" WAVE
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--staramp", default="target/debug/staramp")
+    parser.add_argument("--slow-stream", action="store_true")
     parser.add_argument("--ssh-host")
     parser.add_argument("--ssh-config")
     with tempfile.TemporaryDirectory(prefix="amp-media-") as temp:

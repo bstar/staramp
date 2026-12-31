@@ -91,6 +91,14 @@ pub struct Artist {
     pub album_ids: Vec<String>,
 }
 
+pub struct Source {
+    pub root: Arc<PathBuf>,
+    pub rel: String,
+    pub size: i64,
+    pub modified: i64,
+    pub span: Option<crate::library::browse::Span>,
+}
+
 pub struct Album {
     id: String,
     title: String,
@@ -111,6 +119,8 @@ pub struct Track {
     duration_ms: Option<i64>,
     #[serde(skip)]
     pub search: String,
+    #[serde(skip)]
+    pub source: Source,
 }
 
 fn id(kind: &str, fields: &[&str]) -> String {
@@ -212,6 +222,13 @@ impl Catalog {
                         album_id: album_id.clone(),
                         duration_ms: duration_ms.filter(|n| *n > 0),
                         search,
+                        source: Source {
+                            root: root.clone(),
+                            rel: file.clone(),
+                            size,
+                            modified,
+                            span: track.item.uri.is_cue().then_some(track.span),
+                        },
                     };
                     if track_ids.is_empty() {
                         audio = file;

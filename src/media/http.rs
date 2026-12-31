@@ -1,7 +1,9 @@
+mod stream;
+
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
@@ -9,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::catalog::{Host, Queue};
 use super::devices::{Grant, Registry};
+use super::Connection;
 
 pub(super) struct Access {
     registry: Mutex<Registry>,
@@ -118,7 +121,7 @@ struct Pair {
     code: String,
 }
 
-type Reply = Response<Full<Bytes>>;
+type Reply = Response<Either<Full<Bytes>, stream::Body>>;
 type Failure = (u16, &'static str);
 const FORBIDDEN: Failure = (403, "forbidden");
 const INVALID: Failure = (400, "bad_request");
@@ -133,7 +136,7 @@ fn response(status: u16, mime: &'static str, data: Vec<u8>) -> Reply {
         .header(CONTENT_TYPE, mime)
         .header(CACHE_CONTROL, "private, no-store")
         .header("X-Content-Type-Options", "nosniff")
-        .body(Full::new(Bytes::from(data)))
+        .body(Either::Left(Full::new(Bytes::from(data))))
         .unwrap()
 }
 
@@ -145,7 +148,7 @@ pub(super) async fn handle(
     request: Request<Incoming>,
     auth: Arc<Access>,
     host: Arc<Mutex<Host>>,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    permit: Arc<Connection>,
 ) -> Result<Reply, Infallible> {
     let result = dispatch(request, auth, host, permit).await;
     Ok(result
@@ -156,7 +159,7 @@ async fn dispatch(
     request: Request<Incoming>,
     auth: Arc<Access>,
     host: Arc<Mutex<Host>>,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    permit: Arc<Connection>,
 ) -> Result<Reply, Failure> {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
@@ -197,8 +200,10 @@ async fn dispatch(
     };
     // SQLite and removable media can block. Keep admission bounded even if
     // the client disconnects while the worker is reading.
+    // Dropping this future also cancels conversion before headers are ready.
+    let request_lifetime = Arc::new(());
+    let pending = Arc::downgrade(&request_lifetime);
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
         let path = parts.uri.path();
         let Some(digest) = digest else {
             let pair: Pair = serde_json::from_slice(&payload?).map_err(|_| INVALID)?;
@@ -221,8 +226,17 @@ async fn dispatch(
         }
         let owner = match access {
             AccessTo::Devices(result) => return Ok(json_response(200, result)),
-            // HOST4 and HOST5 plug into these authenticated branches.
-            AccessTo::Stream | AccessTo::Session => return Err((501, "not_implemented")),
+            AccessTo::Stream => {
+                let id = path.strip_prefix("/v1/streams/").ok_or(MISSING)?;
+                let catalog = host
+                    .lock()
+                    .map_err(|_| UNAVAILABLE)?
+                    .snapshot()
+                    .map_err(|_| UNAVAILABLE)?;
+                let source = &catalog.tracks.get(id).ok_or(MISSING)?.source;
+                return stream::serve(source, id, &parts.headers, permit, pending);
+            }
+            AccessTo::Session => return Err((501, "not_implemented")),
             AccessTo::Queue(owner) if matches!(parts.method, Method::GET | Method::PUT) => {
                 Some(owner)
             }

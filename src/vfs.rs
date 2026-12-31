@@ -29,6 +29,16 @@ pub enum Media {
     },
 }
 
+impl Media {
+    /// Decode an already validated descriptor without reopening its path.
+    pub fn from_file(file: std::fs::File, len: u64) -> Self {
+        Self::Stream {
+            reader: Box::new(LocalFile { file, len }),
+            len,
+        }
+    }
+}
+
 /// An open file on a transport that is not this machine's filesystem.
 ///
 /// The bounds are not a choice. They are exactly the intersection of what

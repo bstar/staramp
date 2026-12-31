@@ -135,6 +135,9 @@ enum Command {
     /// Serve the indexed library over HTTPS without starting a player.
     #[command(visible_alias = "headless")]
     Serve(media::Options),
+    /// Manage local media device invitations and grants.
+    #[command(subcommand)]
+    Devices(media::devices::Command),
     /// Open a local native rack window without a terminal presenter.
     #[cfg(feature = "native-window")]
     Native {
@@ -328,6 +331,10 @@ fn main() -> Result<()> {
     }
 
     let mut cli = Cli::parse();
+    if let Some(Command::Devices(command)) = cli.command {
+        anyhow::ensure!(cli.ssh.is_none(), "manage devices on the media host");
+        return media::devices::manage(command);
+    }
     if let Some(Command::Serve(options)) = cli.command {
         anyhow::ensure!(cli.ssh.is_none(), "serve uses the local index only");
         return media::serve(options);
@@ -469,7 +476,9 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "terminal-graphics")]
         Some(Command::Graphical { .. }) => unreachable!("handled before startup"),
-        Some(Command::Embed { .. } | Command::Serve(_)) => unreachable!("handled before startup"),
+        Some(Command::Embed { .. } | Command::Serve(_) | Command::Devices(_)) => {
+            unreachable!("handled before startup")
+        }
         Some(Command::Decode {
             input,
             output,

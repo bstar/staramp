@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real HTTPS host with an isolated scan and no display or device."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -11,6 +12,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import uuid
 from urllib.parse import urlsplit
 
 
@@ -81,16 +83,45 @@ FILE "private.wav" WAVE
         rejected = subprocess.run([*command, "--bind", address], env=env, capture_output=True, timeout=5)
         assert rejected.returncode and b"private address" in rejected.stderr
     context = ssl.create_default_context(cafile=str(cert))
-    host = subprocess.Popen([*command, "--bind", "127.0.0.1:0"], env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    provider = secrets.token_hex(32)
+    providers = data / "credentials.toml"
+    providers.write_text(f'[listenbrainz]\ntoken = "{provider}"\n[lastfm]\nsession_key = "{provider}"\n')
+    providers.chmod(0o600)
+    sensitive = [token, provider]
+    output = []
+
+    def start(options):
+        return subprocess.Popen([*options, "--bind", "127.0.0.1:0"], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def stop():
+        host.terminate()
+        output.extend(host.communicate(timeout=10))
+
+    def manage(*options):
+        result = subprocess.run([args.staramp, "devices", *options], env=env,
+                                capture_output=True, text=True, timeout=5, check=True)
+        output.extend((result.stdout, result.stderr))
+        return result.stdout
+
+    def invite(name, grants):
+        path = root / "invite"
+        manage("pair", "--name", name, "--allow", grants, "--code-file", path)
+        assert path.stat().st_mode & 0o777 == 0o600
+        code = path.read_text().strip()
+        path.unlink()
+        sensitive.append(code)
+        return code
+
+    host = start(command)
     try:
         port = urlsplit(host.stdout.readline()).port
         assert port, "server failed to start"
 
-        def request(path, status=200, body=None, tokens=(token,)):
+        def request(path, status=200, body=None, tokens=(token,), method=None):
             conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=10)
             try:
-                conn.putrequest("GET" if body is None else "PUT", "/v1/" + path)
+                conn.putrequest(method or ("GET" if body is None else "PUT"), "/v1/" + path)
                 for value in tokens:
                     conn.putheader("Authorization", "Bearer " + value)
                 payload = None
@@ -106,7 +137,7 @@ FILE "private.wav" WAVE
                 if response.getheader("Content-Type") == "image/png":
                     assert data.startswith(b"\x89PNG")
                     return data
-                assert all(s.encode() not in data for s in (token, "private-", str(root), ".flac", ".wav"))
+                assert all(s.encode() not in data for s in (*sensitive, "private-", str(root), ".flac", ".wav"))
                 result = json.loads(data)
                 if status != 200:
                     assert list(result) == ["error"]
@@ -202,10 +233,132 @@ FILE "private.wav" WAVE
         assert request("queue") == {"revision": 3, "queue": ids[:1]}
         assert pages("search?q=noon")[0]["title"] == "Noon"
         print("Verified unchanged and changed rescans, stale cursors, missing art and symlink confinement")
+
+        # Rescanning reopens the activity DB. Isolate device work from it.
+        if activity.exists():
+            activity.rename(root / "rescan-activity")
+
+        def pair(code, status=200, **extra):
+            return request("pair", status, {"code": code, **extra}, (), "POST")
+
+        def enroll(name, grants):
+            code = invite(name, grants)
+            result = pair(code)
+            assert set(result) == {"credential", "device_id", "permissions"}
+            assert uuid.UUID(result["device_id"]).version == 4
+            assert result["permissions"] == grants.split(",")
+            value = result["credential"]
+            assert value.startswith("amp1.") and len(value) == 69
+            sensitive.append(value)
+            assert pair(code, 401) == "unauthorized"
+            return (value,)
+
+        db = next(data.rglob("media-devices.sqlite"))
+        assert db.stat().st_mode & 0o777 == 0o600
+        cancelled = invite("Cancelled", "playback")
+        manage("cancel")
+        pair(cancelled, 401)
+        expired = invite("Expired", "library")
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE invitation SET created=unixepoch()-300")
+        connection.close()
+        pair(expired, 401)
+        replaced = invite("Old", "library")
+        code = invite("Reader", "library")
+        pair(replaced, 401)
+        pair(code, 400, permissions=["remote-control"])
+        request("pair", 400, {"code": code}, (token,), "POST")
+        assert code.encode() not in db.read_bytes()
+
+        def race(_):
+            conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=10)
+            try:
+                conn.request("POST", "/v1/pair", json.dumps({"code": code}),
+                             {"Content-Type": "application/json"})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        with ThreadPoolExecutor(2) as workers:
+            results = sorted(workers.map(race, range(2)), key=lambda item: item[0])
+        assert [status for status, _ in results] == [200, 401]
+        reader = (results[0][1]["credential"],)
+        sensitive.extend(reader)
+        assert request("albums", tokens=reader)["items"]
+        assert request("devices", tokens=reader)["permissions"] == ["library"]
+        request("queue", 403, tokens=reader)
+        print("Verified owner-selected grants, expiry, replacement, cancellation and single redemption")
+
+        player = enroll("Player", "playback")
+        other = enroll("Second", "library,playback")
+        remote = enroll("Remote", "remote-control")
+        assert len(manage("list").splitlines()) == 4
+        me = request("devices", tokens=player)
+        assert len(me["items"]) == 1 and me["items"][0]["name"] == "Player"
+        own = me["items"][0]["session_id"]
+        target = request("devices", tokens=other)["items"][0]["session_id"]
+        targets = request("devices", tokens=remote)["items"]
+        assert {d["session_id"] for d in targets} == {None, own, target}
+        request("albums", 403, tokens=player)
+        request("albums", 403, tokens=remote)
+        request("queue", 403, tokens=remote)
+        request("queue", body={"revision": 1, "queue": ids[:1]}, tokens=player)
+        assert request("queue", tokens=other) == {"revision": 1, "queue": []}
+        assert request("queue")["revision"] == 3
+        stream = "streams/" + ids[0]
+        session = "sessions/" + target
+        pause = {"revision": 1, "action": "pause"}
+        for device in [reader, remote, (token,)]:
+            request(stream, 403, tokens=device)
+        for device in [reader, player, (token,)]:
+            request(session, 403, tokens=device)
+            request(session + "/control", 403, pause, device, "POST")
+        # Only authorized callers reach the future stream/session handlers.
+        request(stream, 501, tokens=player)
+        request(session + "/control", 501, pause, remote, "POST")
+        request("sessions/" + own + "/control", 501, pause, player, "POST")
+        print("Verified isolated queues, library, playback and named remote session boundaries")
+
+        # Ensure a slow request cannot retain permission across revocation.
+        pending = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=10)
+        payload = json.dumps({"revision": 2, "queue": []}).encode()
+        pending.putrequest("PUT", "/v1/queue")
+        pending.putheader("Content-Type", "application/json")
+        pending.putheader("Authorization", "Bearer " + player[0])
+        pending.putheader("Content-Length", str(len(payload)))
+        pending.endheaders(payload[:-1])
+        manage("revoke", me["device_id"])
+        pending.send(payload[-1:])
+        assert pending.getresponse().status == 401
+        pending.close()
+        for path in [stream, "devices", "queue", "sessions/" + own]:
+            request(path, 401, tokens=player)
+        request("sessions/" + own + "/control", 401, pause, player, "POST")
+        request("sessions/" + own, 404, tokens=remote)
+        remote_id = request("devices", tokens=remote)["device_id"]
+        manage("revoke", remote_id)
+        request(session + "/control", 401, pause, remote, "POST")
+
+        stop()
+        host = start([args.staramp, "serve", "--cert", cert, "--key", key])
+        port = urlsplit(host.stdout.readline()).port
+        assert port
+        request("albums", 401)
+        request(stream, 401, tokens=player)
+        request(session + "/control", 401, pause, remote, "POST")
+        assert request("albums", tokens=reader)["items"]
+        assert request("devices", tokens=other)["items"][0]["session_id"] != target
+        assert len(manage("list").splitlines()) == 2
+        stored = db.read_bytes()
+        assert all(value.encode() not in stored for value in sensitive)
+        assert not activity.exists()
+        print("Verified live and persistent revocation, credential hashes and fresh session IDs")
     finally:
-        host.terminate()
-        stdout, stderr = host.communicate(timeout=10)
-        assert token not in stdout + stderr
+        stop()
+        output.extend(path.read_text() for path in data.rglob("*.log"))
+        assert all(value not in "".join(output) for value in sensitive)
+        print("Verified no invitation, device, legacy or provider secret in host or CLI logs")
 
 
 if __name__ == "__main__":

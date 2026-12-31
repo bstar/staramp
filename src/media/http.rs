@@ -8,9 +8,119 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{json, Value};
 
 use super::catalog::{Host, Queue};
+use super::devices::{Grant, Registry};
+
+pub(super) struct Access {
+    registry: Mutex<Registry>,
+    legacy: Option<blake3::Hash>,
+    instance: String,
+}
+
+impl Access {
+    pub fn new(registry: Registry, legacy: Option<blake3::Hash>) -> Self {
+        Self {
+            registry: Mutex::new(registry),
+            legacy,
+            instance: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+
+    fn authorize(
+        &self,
+        digest: blake3::Hash,
+        path: &str,
+        method: &Method,
+    ) -> Result<AccessTo, Failure> {
+        // The optional original credential never participates in device pairing
+        // or session control, and has its own queue.
+        if self.legacy == Some(digest) {
+            return match path {
+                "/v1/queue" => Ok(AccessTo::Queue("legacy".into())),
+                "/v1/devices" => Err(FORBIDDEN),
+                _ if path.starts_with("/v1/sessions/") || path.starts_with("/v1/streams/") => {
+                    Err(FORBIDDEN)
+                }
+                _ => Ok(AccessTo::Library),
+            };
+        }
+        let registry = self.registry.lock().map_err(|_| UNAVAILABLE)?;
+        let caller = registry
+            .authenticate(&digest)
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(UNAUTHORIZED)?;
+        let can_play = caller.allows(Grant::Playback);
+        let remote = caller.allows(Grant::RemoteControl);
+        if path == "/v1/devices" && method == Method::GET {
+            let mut items = vec![caller.listing(&self.instance)];
+            if remote {
+                items.extend(
+                    registry
+                        .list()
+                        .map_err(|_| UNAVAILABLE)?
+                        .iter()
+                        .filter(|d| d.id != caller.id && d.allows(Grant::Playback))
+                        .map(|d| d.listing(&self.instance)),
+                );
+            }
+            return Ok(AccessTo::Devices(json!({"device_id":caller.id,
+                "permissions":caller.permissions, "items":items})));
+        }
+        if path == "/v1/queue" {
+            return can_play
+                .then_some(AccessTo::Queue(caller.id))
+                .ok_or(FORBIDDEN);
+        }
+        if path.starts_with("/v1/streams/") && method == Method::GET {
+            return can_play.then_some(AccessTo::Stream).ok_or(FORBIDDEN);
+        }
+        if let Some(target) = path.strip_prefix("/v1/sessions/") {
+            let session = match *method {
+                Method::GET => target,
+                Method::POST => target.strip_suffix("/control").ok_or(MISSING)?,
+                _ => return Err(MISSING),
+            };
+            if session.is_empty() || session.contains('/') {
+                return Err(MISSING);
+            }
+            if caller.session(&self.instance).as_deref() != Some(session) {
+                if !remote {
+                    return Err(FORBIDDEN);
+                }
+                if !registry
+                    .list()
+                    .map_err(|_| UNAVAILABLE)?
+                    .iter()
+                    .any(|device| device.session(&self.instance).as_deref() == Some(session))
+                {
+                    return Err(MISSING);
+                }
+            }
+            return Ok(AccessTo::Session);
+        }
+        caller
+            .allows(Grant::Library)
+            .then_some(AccessTo::Library)
+            .ok_or(FORBIDDEN)
+    }
+}
+
+enum AccessTo {
+    Library,
+    Devices(Value),
+    Queue(String),
+    Stream,
+    Session,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    code: String,
+}
 
 type Reply = Response<Full<Bytes>>;
 type Failure = (u16, &'static str);
+const FORBIDDEN: Failure = (403, "forbidden");
 const INVALID: Failure = (400, "bad_request");
 const UNAUTHORIZED: Failure = (401, "unauthorized");
 const UNAVAILABLE: Failure = (503, "unavailable");
@@ -33,7 +143,7 @@ fn json_response(status: u16, body: Value) -> Reply {
 
 pub(super) async fn handle(
     request: Request<Incoming>,
-    auth: blake3::Hash,
+    auth: Arc<Access>,
     host: Arc<Mutex<Host>>,
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Reply, Infallible> {
@@ -44,57 +154,91 @@ pub(super) async fn handle(
 
 async fn dispatch(
     request: Request<Incoming>,
-    auth: blake3::Hash,
+    auth: Arc<Access>,
     host: Arc<Mutex<Host>>,
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Reply, Failure> {
     let (parts, body) = request.into_parts();
-    let mut credentials = parts.headers.get_all(AUTHORIZATION).iter();
-    let supplied = credentials
-        .next()
-        .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "))
-        .ok_or(UNAUTHORIZED)?;
-    if credentials.next().is_some() || blake3::hash(supplied) != auth {
-        return Err(UNAUTHORIZED);
-    }
     let path = parts.uri.path();
-    let replacement = match parts.method {
-        Method::GET => None,
-        Method::PUT if path == "/v1/queue" => {
-            let mime = parts
-                .headers
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                .unwrap_or_default()
-                .trim();
-            if !mime.eq_ignore_ascii_case("application/json") {
-                return Err((415, "expected_json"));
-            }
-            let bytes = Limited::new(body, 16 * 1024)
+    let pairing = parts.method == Method::POST && path == "/v1/pair";
+    let mut credentials = parts.headers.get_all(AUTHORIZATION).iter();
+    let supplied = credentials.next();
+    let digest = if pairing {
+        if supplied.is_some() || parts.uri.query().is_some() {
+            return Err(INVALID);
+        }
+        None
+    } else {
+        let token = supplied
+            .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "))
+            .filter(|_| credentials.next().is_none())
+            .ok_or(UNAUTHORIZED)?;
+        Some(blake3::hash(token))
+    };
+    let payload = if pairing || (parts.method == Method::PUT && path == "/v1/queue") {
+        let mime = parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .unwrap_or_default()
+            .trim();
+        if !mime.eq_ignore_ascii_case("application/json") {
+            Err((415, "expected_json"))
+        } else {
+            Limited::new(body, 16 * 1024)
                 .collect()
                 .await
-                .map_err(|_| (413, "too_large"))?
-                .to_bytes();
-            Some(serde_json::from_slice::<Queue>(&bytes).map_err(|_| INVALID)?)
+                .map(|body| body.to_bytes())
+                .map_err(|_| (413, "too_large"))
         }
-        _ => return Err(MISSING),
+    } else {
+        Ok(Bytes::new())
     };
     // SQLite and removable media can block. Keep admission bounded even if
     // the client disconnects while the worker is reading.
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let path = parts.uri.path();
+        let Some(digest) = digest else {
+            let pair: Pair = serde_json::from_slice(&payload?).map_err(|_| INVALID)?;
+            let result = auth
+                .registry
+                .lock()
+                .map_err(|_| UNAVAILABLE)?
+                .redeem(&pair.code)
+                .map_err(|_| UNAVAILABLE)?
+                .ok_or(UNAUTHORIZED)?;
+            return Ok(json_response(200, result));
+        };
+        // Resolve permissions after collecting the body, including for clients
+        // that started an upload before the owner revoked their credential.
+        let access = auth.authorize(digest, path, &parts.method)?;
         let query = parts.uri.query().unwrap_or_default();
         let paged = matches!(path, "/v1/artists" | "/v1/albums" | "/v1/search");
         if !paged && !query.is_empty() {
             return Err(INVALID);
         }
+        let owner = match access {
+            AccessTo::Devices(result) => return Ok(json_response(200, result)),
+            // HOST4 and HOST5 plug into these authenticated branches.
+            AccessTo::Stream | AccessTo::Session => return Err((501, "not_implemented")),
+            AccessTo::Queue(owner) if matches!(parts.method, Method::GET | Method::PUT) => {
+                Some(owner)
+            }
+            AccessTo::Library if parts.method == Method::GET => None,
+            _ => return Err(MISSING),
+        };
         let mut host = host.lock().map_err(|_| UNAVAILABLE)?;
         let catalog = host.snapshot().map_err(|_| UNAVAILABLE)?;
-        if path == "/v1/queue" {
-            if let Some(queue) = replacement {
-                if queue.revision != host.queue.revision {
+        if let Some(owner) = owner {
+            let current = host.queues.entry(owner).or_insert_with(|| Queue {
+                revision: 1,
+                queue: Vec::new(),
+            });
+            if parts.method == Method::PUT {
+                let queue: Queue = serde_json::from_slice(&payload?).map_err(|_| INVALID)?;
+                if queue.revision != current.revision {
                     return Err((409, "stale_revision"));
                 }
                 if queue
@@ -104,12 +248,12 @@ async fn dispatch(
                 {
                     return Err(MISSING);
                 }
-                host.queue = Queue {
+                *current = Queue {
                     revision: queue.revision + 1,
                     ..queue
                 };
             }
-            return Ok(json_response(200, json!(host.queue)));
+            return Ok(json_response(200, json!(current)));
         }
         drop(host);
         let result = if paged {

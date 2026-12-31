@@ -1,5 +1,6 @@
 //! Opt-in HTTPS media service. No player, IPC, provider or UI startup.
 mod catalog;
+pub mod devices;
 mod http;
 
 use std::net::{IpAddr, SocketAddr};
@@ -31,9 +32,9 @@ pub struct Options {
     /// Private PEM key, readable only by its owner.
     #[arg(long)]
     key: PathBuf,
-    /// Read a dedicated bearer credential from a private file.
+    /// Also accept a legacy library and isolated queue token from a private file.
     #[arg(long)]
-    token_file: PathBuf,
+    token_file: Option<PathBuf>,
 }
 
 fn private(ip: IpAddr) -> bool {
@@ -52,13 +53,9 @@ fn check_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn serve(opts: Options) -> Result<()> {
-    ensure!(
-        private(opts.bind.ip()),
-        "bind to a specific loopback or private address"
-    );
-    check_private(&opts.token_file).context("checking media token file")?;
-    let token = std::fs::read_to_string(opts.token_file)?;
+fn legacy_token(path: &Path) -> Result<blake3::Hash> {
+    check_private(path).context("checking media token file")?;
+    let token = std::fs::read_to_string(path)?;
     let token = token.trim_end_matches(['\r', '\n']);
     ensure!(
         (32..=128).contains(&token.len())
@@ -67,8 +64,15 @@ pub fn serve(opts: Options) -> Result<()> {
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
         "expected a 32–128 character base64url or hexadecimal media token"
     );
-    let auth = blake3::hash(token.as_bytes());
+    Ok(blake3::hash(token.as_bytes()))
+}
 
+pub fn serve(opts: Options) -> Result<()> {
+    ensure!(
+        private(opts.bind.ip()),
+        "bind to a specific loopback or private address"
+    );
+    let legacy = opts.token_file.as_deref().map(legacy_token).transpose()?;
     check_private(&opts.key).context("checking TLS key")?;
     let certs = CertificateDer::pem_file_iter(opts.cert)?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(opts.key)?;
@@ -80,6 +84,7 @@ pub fn serve(opts: Options) -> Result<()> {
     let host = catalog::Host::open(crate::paths::index_file()?, root)
         .context("opening library for serving (run staramp scan first)")?;
     let host = Arc::new(Mutex::new(host));
+    let auth = Arc::new(http::Access::new(devices::Registry::open()?, legacy));
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -101,6 +106,7 @@ pub fn serve(opts: Options) -> Result<()> {
                 let permit = Arc::new(permit);
                 let acceptor = acceptor.clone();
                 let host = host.clone();
+                let auth = auth.clone();
                 tokio::spawn(async move {
                     // One bounded request per connection. Never log client input or TLS errors.
                     let connection = async move {
@@ -108,7 +114,7 @@ pub fn serve(opts: Options) -> Result<()> {
                             return;
                         };
                         let service = service_fn(move |request| {
-                            http::handle(request, auth, host.clone(), permit.clone())
+                            http::handle(request, auth.clone(), host.clone(), permit.clone())
                         });
                         let _ = http1::Builder::new()
                             .keep_alive(false)

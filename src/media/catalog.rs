@@ -24,7 +24,7 @@ pub struct Host {
     index: PathBuf,
     root: Arc<PathBuf>,
     catalog: Arc<Catalog>,
-    pub queue: Queue,
+    pub queues: HashMap<String, Queue>,
 }
 
 impl Host {
@@ -40,10 +40,7 @@ impl Host {
             index,
             root,
             catalog,
-            queue: Queue {
-                revision: 1,
-                queue: Vec::new(),
-            },
+            queues: HashMap::new(),
         })
     }
 
@@ -53,10 +50,12 @@ impl Host {
         let (generation, scanning) = state(&db)?;
         if !scanning && generation != self.catalog.generation {
             let next = Catalog::load(&db, &self.root, generation)?;
-            let old_len = self.queue.queue.len();
-            self.queue.queue.retain(|id| next.tracks.contains_key(id));
-            if old_len != self.queue.queue.len() {
-                self.queue.revision += 1;
+            for queue in self.queues.values_mut() {
+                let old_len = queue.queue.len();
+                queue.queue.retain(|id| next.tracks.contains_key(id));
+                if old_len != queue.queue.len() {
+                    queue.revision += 1;
+                }
             }
             self.catalog = Arc::new(next);
         }

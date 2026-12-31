@@ -82,7 +82,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
             assert_eq!(snapshot["recent"][index]["state"], *state);
         }
         let status = scrobble(root, &["status"]);
-        assert!(status.contains("star/LISTEN") && status.contains("queue only"));
+        assert!(status.contains("star/LISTEN") && !status.contains("queue only"));
         assert_eq!(fs::read_to_string(&private).unwrap(), accounts);
         assert_eq!(fs::read_to_string(&config).unwrap(), flags);
         let db = Connection::open(&copy).unwrap();
@@ -97,7 +97,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            4
+            5
         );
         assert!(!db
             .prepare("PRAGMA foreign_key_check")

@@ -62,13 +62,6 @@ fn provider_state(
         .iter()
         .find(|status| status.provider == provider)
     {
-        Some(status)
-            if status.configured
-                && status.enabled
-                && provider == crate::activity::Provider::Starlisten =>
-        {
-            ("Queue only", true)
-        }
         Some(status) if status.configured && status.enabled => ("Enabled", true),
         Some(status) if status.configured => ("Off", false),
         _ => ("Set up", false),

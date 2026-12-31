@@ -1,5 +1,6 @@
-//! Verify write access and stage newly qualified owner plays locally.
+//! Verify access and persist newly qualified owner plays before delivery.
 //! Keep the verified origin, account and device together with the token.
+pub(super) mod wire;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,13 @@ pub(super) struct Event {
 }
 
 impl Event {
+    #[cfg(test)]
+    pub(super) fn queue_fixture(db: &Connection, id: i64, credentials: &Credentials) {
+        Self::new(credentials, 180000, MusicBrainz::default())
+            .queue(db, id)
+            .unwrap();
+    }
+
     fn new(credentials: &Credentials, duration_ms: i64, mb: MusicBrainz) -> Self {
         let verified = credentials.configured().then_some(credentials);
         Self {
@@ -215,7 +223,7 @@ impl Credentials {
         Self::request(&agent(), server, token)
     }
 
-    fn request(agent: &ureq::Agent, server: String, token: &str) -> Result<Self> {
+    pub(super) fn request(agent: &ureq::Agent, server: String, token: &str) -> Result<Self> {
         let mut response = agent
             .post(format!("{server}/v1/auth/check"))
             .header("Authorization", format!("Bearer {token}"))
@@ -252,7 +260,7 @@ impl Credentials {
     }
 }
 
-fn agent() -> ureq::Agent {
+pub(super) fn agent() -> ureq::Agent {
     starcore::net::builder(concat!("staramp/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .max_redirects(0)

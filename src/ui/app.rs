@@ -2846,7 +2846,9 @@ impl App {
             // Cancelling the overlay drops the receiver before any local write.
             self.edit.auth = None;
             match checked.and_then(|credentials| credentials.save()) {
-                Ok(()) => self.note("star/LISTEN connected · enable queueing in Activity".into()),
+                Ok(()) => {
+                    self.note("star/LISTEN connected · enable submissions in Activity".into())
+                }
                 Err(e) => self.note(format!("star/LISTEN: {e}")),
             }
             return;
@@ -9478,12 +9480,10 @@ impl App {
                     .iter()
                     .filter(|s| s.configured || s.enabled || s.pending > 0)
                 {
-                    let label = if status.provider == crate::activity::Provider::Starlisten {
-                        "star/LISTEN queue"
-                    } else {
-                        status.provider.label()
-                    };
-                    let value = if status.pending > 0 {
+                    let label = status.provider.label();
+                    let value = if status.enabled && !status.configured {
+                        format!("sign in · {} pending", status.pending)
+                    } else if status.pending > 0 {
                         format!("{} · {} pending", on_off(status.enabled), status.pending)
                     } else {
                         on_off(status.enabled).to_string()
@@ -9518,10 +9518,7 @@ impl App {
                         Row::action("authenticate ListenBrainz…"),
                         Setting::AuthListenbrainz,
                     ),
-                    (
-                        Row::action("connect star/LISTEN (queue only)…"),
-                        Setting::AuthStarlisten,
-                    ),
+                    (Row::action("connect star/LISTEN…"), Setting::AuthStarlisten),
                 ]);
                 ("listening activity and scrobbling".into(), rows)
             }

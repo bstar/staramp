@@ -19,7 +19,9 @@ use crate::audio::player::PlayState;
 use crate::config::Scrobble;
 use crate::playlist::queue::QueueItem;
 
+mod delivery;
 pub mod starlisten;
+use delivery::{Failure, Outcome};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -168,9 +170,7 @@ struct ListenbrainzCredentials {
     username: String,
 }
 
-// Only transports with a wire protocol can receive batches or announce
-// presence. A staged listen cannot accidentally be acknowledged or sent
-// through a different account.
+// Legacy now-playing transports share the same metadata.
 enum Transport<'a> {
     Lastfm(&'a LastfmCredentials),
     Listenbrainz(&'a ListenbrainzCredentials),
@@ -280,6 +280,10 @@ fn migrate_schema(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(starlisten::SCHEMA)?;
         tx.pragma_update(None, "user_version", 4)?;
     }
+    if version < 5 {
+        tx.execute_batch(delivery::SCHEMA)?;
+        tx.pragma_update(None, "user_version", 5)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -326,7 +330,6 @@ struct Store {
 #[derive(Debug, Clone)]
 struct Submission {
     id: i64,
-    provider: Provider,
     artist: String,
     title: String,
     album: Option<String>,
@@ -334,7 +337,7 @@ struct Submission {
     track_no: Option<u32>,
     duration_secs: Option<i64>,
     started_at: i64,
-    attempts: i64,
+    single: bool,
 }
 
 impl Store {
@@ -462,15 +465,14 @@ impl Store {
         let now = crate::library::db::now_secs();
         let mut stmt = self.conn.prepare(
             "SELECT h.id,h.artist,h.title,h.album,h.album_artist,h.track_no,
-                    h.duration_ms,h.started_at,d.attempts
+                    h.duration_ms,h.started_at,d.state='single'
              FROM scrobble_delivery d JOIN play_history h ON h.id=d.history_id
-             WHERE d.provider=?2 AND d.state IN ('pending','retry') AND d.next_retry_at<=?1
-             ORDER BY h.started_at LIMIT 50",
+             WHERE d.provider=?2 AND d.state IN ('pending','retry','single') AND d.next_retry_at<=?1
+             ORDER BY h.started_at,h.id LIMIT 50",
         )?;
         let rows = stmt.query_map(params![now, provider.key()], |r| {
             Ok(Submission {
                 id: r.get(0)?,
-                provider,
                 artist: r.get(1)?,
                 title: r.get(2)?,
                 album: r.get(3)?,
@@ -478,57 +480,51 @@ impl Store {
                 track_no: r.get::<_, Option<u32>>(5)?,
                 duration_secs: r.get::<_, Option<i64>>(6)?.map(|v| v / 1000),
                 started_at: r.get(7)?,
-                attempts: r.get(8)?,
+                single: r.get(8)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    fn delivered(&self, s: &Submission) -> Result<()> {
-        self.conn.execute(
-            "UPDATE scrobble_delivery SET state='sent',submitted_at=?3,last_error=NULL
-             WHERE history_id=?1 AND provider=?2",
-            params![s.id, s.provider.key(), crate::library::db::now_secs()],
-        )?;
-        Ok(())
-    }
-
-    fn failed(&self, s: &Submission, error: &str, permanent: bool) -> Result<()> {
-        let attempts = s.attempts + 1;
-        let delay = (30_i64.saturating_mul(1_i64 << (attempts - 1).min(7))).min(3600);
-        self.conn.execute(
-            "UPDATE scrobble_delivery SET state=?3,attempts=?4,next_retry_at=?5,last_error=?6
-             WHERE history_id=?1 AND provider=?2",
-            params![
-                s.id,
-                s.provider.key(),
-                if permanent { "blocked" } else { "retry" },
-                attempts,
-                crate::library::db::now_secs() + delay,
-                truncate_error(error)
-            ],
-        )?;
-        Ok(())
+        let mut batch = Vec::new();
+        for entry in rows {
+            let entry = entry?;
+            if entry.single && !batch.is_empty() {
+                break;
+            }
+            let single = entry.single;
+            batch.push(entry);
+            if single {
+                break;
+            }
+        }
+        Ok(batch)
     }
 
     fn retry_all(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
         for provider in Provider::ALL {
-            if provider == Provider::Starlisten {
-                continue;
-            }
-            self.conn.execute(
-                "UPDATE scrobble_delivery SET state='pending',next_retry_at=0,last_error=NULL
-                 WHERE provider=?1 AND state IN ('retry','blocked')",
+            tx.execute(
+                "UPDATE scrobble_pause SET retry_at=0 WHERE provider=?1",
+                [provider.key()],
+            )?;
+            tx.execute(
+                "UPDATE scrobble_delivery SET
+                    state=CASE WHEN state='blocked' THEN 'pending' ELSE state END,
+                    next_retry_at=0
+                 WHERE provider=?1 AND state IN ('retry','blocked','queued','single')
+                 AND (next_retry_at>0 OR state='blocked')
+                 AND (provider!='starlisten' OR state IN ('queued','single'))",
                 [provider.key()],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
     fn recent(&self, n: usize) -> Result<Vec<Recent>> {
         let mut stmt = self.conn.prepare(
             "SELECT h.artist,h.title,h.album,h.year,h.uri,h.outcome,h.listened_ms,
-                    SUM(d.state='sent'),COUNT(d.history_id),SUM(d.state IN ('retry','blocked')),h.id
+                    SUM(d.state='sent'),COUNT(d.history_id),
+                    SUM(d.state IN ('retry','blocked','rejected','single')
+                        OR (d.state='queued' AND d.last_error IS NOT NULL)),h.id
              FROM play_history h LEFT JOIN scrobble_delivery d ON d.history_id=h.id
              GROUP BY h.id ORDER BY h.started_at DESC, h.id DESC LIMIT ?1",
         )?;
@@ -559,14 +555,16 @@ impl Store {
     ) -> Result<(Vec<ProviderStatus>, i64)> {
         let mut providers: Vec<_> = Provider::ALL
             .into_iter()
-            .map(|provider| ProviderStatus {
-                provider,
-                enabled: enabled.enabled(provider),
-                configured: creds.configured(provider),
-                username: creds.username(provider).to_string(),
-                pending: 0,
+            .map(|provider| {
+                Ok(ProviderStatus {
+                    provider,
+                    enabled: enabled.enabled(provider),
+                    configured: creds.authenticated(&self.conn, provider)?,
+                    username: creds.username(provider).to_string(),
+                    pending: 0,
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT provider,COUNT(*) FROM scrobble_delivery WHERE state!='sent' GROUP BY provider",
         )?;
@@ -582,10 +580,6 @@ impl Store {
         }
         Ok((providers, total))
     }
-}
-
-fn truncate_error(s: &str) -> String {
-    s.chars().take(240).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -849,7 +843,18 @@ fn suppresses_start(suppressed: &mut Option<u64>, revision: u64, state: PlayStat
     }
 }
 
-fn run(rx: Receiver<Message>, store: Store, mut enabled: Scrobble, out: Arc<Mutex<Snapshot>>) {
+fn run(rx: Receiver<Message>, store: Store, enabled: Scrobble, out: Arc<Mutex<Snapshot>>) {
+    run_with(rx, store, enabled, out, delivery::submit)
+}
+
+fn run_with(
+    rx: Receiver<Message>,
+    store: Store,
+    mut enabled: Scrobble,
+    out: Arc<Mutex<Snapshot>>,
+    send: fn(Provider, &Credentials, delivery::Job) -> delivery::Reply,
+) {
+    let mut channels = Provider::ALL.map(|provider| (provider, delivery::Channel::default()));
     // The worker starts before the window knows whether it is a mirror.
     // Even old, pending rows belong to the elected playback owner.
     let mut owns_playback = false;
@@ -947,6 +952,7 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: Scrobble, out: Arc<Mute
                 enabled.set(p, on);
                 qualify(&store, active.as_mut(), enabled);
             }
+            Ok(Message::Retry) if !owns_playback => (),
             Ok(Message::Retry) => {
                 if let Err(e) = store.retry_all() {
                     tracing::warn!("cannot retry scrobbles: {e}");
@@ -964,43 +970,24 @@ fn run(rx: Receiver<Message>, store: Store, mut enabled: Scrobble, out: Arc<Mute
             }
         }
 
-        if !owns_playback {
-            publish(&store, enabled, &out);
-            continue;
-        }
-        if let Ok(creds) = Credentials::load() {
-            for provider in Provider::ALL {
-                if !enabled.enabled(provider) {
-                    continue;
-                }
-                let Some(transport) = creds.transport(provider) else {
-                    continue;
-                };
-                let batch = match store.pending(provider) {
-                    Ok(batch) if batch.is_empty() => continue,
-                    Ok(batch) => batch,
-                    Err(e) => {
-                        tracing::warn!(%provider, "cannot read pending scrobbles: {e}");
-                        continue;
-                    }
-                };
-                let result = if creds.configured(provider) {
-                    submit_batch(transport, &batch)
-                } else {
-                    Err(SubmitError {
-                        message: "authentication required".into(),
-                        permanent: true,
-                    })
-                };
-                for entry in &batch {
-                    let saved = match &result {
-                        Ok(()) => store.delivered(entry),
-                        Err(e) => store.failed(entry, &e.message, e.permanent),
-                    };
-                    if let Err(e) = saved {
-                        tracing::warn!(%provider, "cannot record scrobble result: {e}");
-                    }
-                }
+        let credentials = Credentials::load().ok().map(Arc::new);
+        for (provider, channel) in &mut channels {
+            let result = if !owns_playback {
+                channel.relinquish(&store)
+            } else if let Some(creds) = &credentials {
+                channel.tick(
+                    &store,
+                    *provider,
+                    !stop && enabled.enabled(*provider),
+                    Arc::clone(creds),
+                    active.as_mut(),
+                    send,
+                )
+            } else {
+                continue;
+            };
+            if result.is_err() {
+                tracing::warn!(%provider, "cannot update delivery queue");
             }
         }
         publish(&store, enabled, &out);
@@ -1033,7 +1020,6 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
             a.local_play = true;
         }
     }
-    announce_now_playing(a, enabled);
     let network_ok = a.listened_ms >= local_threshold(a.duration_ms)
         && a.item
             .artist
@@ -1059,39 +1045,6 @@ fn qualify(store: &Store, active: Option<&mut Active>, enabled: Scrobble) {
     if a.last_checkpoint.elapsed() >= Duration::from_secs(5) {
         let _ = store.checkpoint(a.id, a.listened_ms, a.duration_ms);
         a.last_checkpoint = Instant::now();
-    }
-}
-
-fn announce_now_playing(active: &mut Active, enabled: Scrobble) {
-    let tagged = active
-        .item
-        .artist
-        .as_deref()
-        .is_some_and(|v| !v.trim().is_empty())
-        && active
-            .item
-            .title
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty());
-    if !tagged || active.state != PlayState::Playing {
-        return;
-    }
-    let Ok(creds) = Credentials::load() else {
-        return;
-    };
-    for provider in Provider::ALL {
-        if enabled.enabled(provider)
-            && !active.now_playing.enabled(provider)
-            && creds.configured(provider)
-        {
-            let Some(transport) = creds.transport(provider) else {
-                continue;
-            };
-            active.now_playing.set(provider, true);
-            if let Err(e) = submit_now_playing(&active.item, active.duration_ms, transport) {
-                tracing::debug!(provider = %provider, "now-playing update failed: {}", e.message);
-            }
-        }
     }
 }
 
@@ -1145,26 +1098,11 @@ fn publish(store: &Store, enabled: Scrobble, out: &Arc<Mutex<Snapshot>>) {
     }
 }
 
-struct SubmitError {
-    message: String,
-    permanent: bool,
-}
-
-fn submit_batch(
-    transport: Transport<'_>,
-    batch: &[Submission],
-) -> std::result::Result<(), SubmitError> {
-    match transport {
-        Transport::Lastfm(c) => lastfm_scrobble_batch(batch, c),
-        Transport::Listenbrainz(c) => listenbrainz_scrobble_batch(batch, c),
-    }
-}
-
 fn submit_now_playing(
     item: &QueueItem,
     duration_ms: Option<i64>,
     transport: Transport<'_>,
-) -> std::result::Result<(), SubmitError> {
+) -> std::result::Result<(), Failure> {
     let artist = item.artist.as_deref().unwrap_or_default();
     let title = item.title.as_deref().unwrap_or_default();
     match transport {
@@ -1233,43 +1171,36 @@ fn lastfm_signature(fields: &[(String, String)], secret: &str) -> String {
 fn lastfm_call(
     mut fields: Vec<(String, String)>,
     secret: &str,
-) -> std::result::Result<serde_json::Value, SubmitError> {
+) -> std::result::Result<serde_json::Value, Failure> {
     let sig = lastfm_signature(&fields, secret);
     fields.push(("api_sig".into(), sig));
     fields.push(("format".into(), "json".into()));
     let response = http_agent()
         .post("https://ws.audioscrobbler.com/2.0/")
         .send_form(fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .map_err(|e| SubmitError {
-            message: e.to_string(),
-            permanent: false,
-        })?;
-    let status = response.status().as_u16();
-    let body: serde_json::Value = response.into_body().read_json().map_err(|e| SubmitError {
-        message: format!("invalid Last.fm response: {e}"),
-        permanent: false,
-    })?;
-    if status >= 400 || body.get("error").is_some() {
-        let code = body
-            .get("error")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(status as i64);
-        let msg = body
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Last.fm rejected request");
-        return Err(SubmitError {
-            message: format!("Last.fm {code}: {msg}"),
-            permanent: matches!(code, 4 | 6 | 9 | 10 | 13 | 26),
+        .map_err(|_| Failure::Temporary(None))?;
+    // Last.fm may use HTTP 400 for an invalid session. Check its service
+    // code before deciding to isolate the request.
+    let status = Failure::check(&response);
+    if let Err(error @ (Failure::Temporary(_) | Failure::Credentials)) = status {
+        return Err(error);
+    }
+    let body: serde_json::Value = response
+        .into_body()
+        .read_json()
+        .map_err(|_| status.err().unwrap_or(Failure::Temporary(None)))?;
+    if let Some(error) = body.get("error") {
+        return Err(match error.as_i64() {
+            Some(4 | 9 | 10 | 13 | 26) => Failure::Credentials,
+            Some(6) => Failure::Rejected,
+            _ => Failure::Temporary(None),
         });
     }
+    status?;
     Ok(body)
 }
 
-fn lastfm_scrobble_batch(
-    batch: &[Submission],
-    c: &LastfmCredentials,
-) -> std::result::Result<(), SubmitError> {
+fn lastfm_scrobble_batch(batch: &[Submission], c: &LastfmCredentials) -> delivery::Reply {
     let mut f = vec![
         ("api_key".into(), c.api_key.clone()),
         ("method".into(), "track.scrobble".into()),
@@ -1293,23 +1224,35 @@ fn lastfm_scrobble_batch(
         }
     }
     let body = lastfm_call(f, &c.api_secret)?;
-    let ignored = body
-        .pointer("/scrobbles/@attr/ignored")
-        .and_then(|v| v.as_str())
-        .unwrap_or("0");
-    if ignored != "0" {
-        return Err(SubmitError {
-            message: "Last.fm ignored the scrobble".into(),
-            permanent: true,
-        });
+    lastfm_outcomes(&body, batch.len())
+}
+
+fn lastfm_outcomes(body: &serde_json::Value, count: usize) -> delivery::Reply {
+    let invalid = Failure::Temporary(None);
+    let rows = body.pointer("/scrobbles/scrobble").ok_or(invalid)?;
+    let rows = rows
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(rows));
+    if rows.len() != count {
+        return Err(invalid);
     }
-    Ok(())
+    rows.iter()
+        .map(|row| {
+            let code = row.pointer("/ignoredMessage/code").ok_or(invalid)?;
+            match code.as_u64().or_else(|| code.as_str()?.parse().ok()) {
+                Some(0) => Ok(Outcome::Sent),
+                Some(_) => Ok(Outcome::Rejected("Last.fm ignored the scrobble")),
+                None => Err(invalid),
+            }
+        })
+        .collect()
 }
 
 fn listenbrainz_scrobble_batch(
     batch: &[Submission],
     c: &ListenbrainzCredentials,
-) -> std::result::Result<(), SubmitError> {
+) -> std::result::Result<(), Failure> {
     let listens: Vec<_> = batch
         .iter()
         .map(|s| {
@@ -1341,23 +1284,13 @@ fn listenbrainz_scrobble_batch(
 fn listenbrainz_call(
     payload: &serde_json::Value,
     c: &ListenbrainzCredentials,
-) -> std::result::Result<(), SubmitError> {
+) -> std::result::Result<(), Failure> {
     let response = http_agent()
         .post("https://api.listenbrainz.org/1/submit-listens")
         .header("Authorization", format!("Token {}", c.token))
         .send_json(payload)
-        .map_err(|e| SubmitError {
-            message: e.to_string(),
-            permanent: false,
-        })?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(SubmitError {
-            message: format!("ListenBrainz HTTP {status}"),
-            permanent: matches!(status, 400 | 401 | 403),
-        });
-    }
-    Ok(())
+        .map_err(|_| Failure::Temporary(None))?;
+    Failure::check(&response)
 }
 
 fn prompt(label: &str, hidden: bool) -> Result<String> {
@@ -1393,7 +1326,7 @@ pub fn begin_lastfm(api_key: String, api_secret: String) -> Result<LastfmPending
         ],
         &api_secret,
     )
-    .map_err(|e| anyhow::anyhow!(e.message))?
+    .map_err(|e| anyhow::anyhow!(e.message()))?
     .get("token")
     .and_then(|v| v.as_str())
     .context("Last.fm returned no token")?
@@ -1417,7 +1350,7 @@ pub fn complete_lastfm(pending: &LastfmPending) -> Result<String> {
         ],
         &pending.api_secret,
     )
-    .map_err(|e| anyhow::anyhow!(e.message))?;
+    .map_err(|e| anyhow::anyhow!(e.message()))?;
     let session = session
         .get("session")
         .context("Last.fm returned no session")?;
@@ -1520,7 +1453,7 @@ pub fn print_status() -> Result<()> {
         let p = status.provider;
         let who = status.username;
         println!(
-            "{:<12} {:<8} {}{} · {} pending{}",
+            "{:<12} {:<8} {}{} · {} pending",
             p.label(),
             if status.enabled {
                 "enabled"
@@ -1537,12 +1470,7 @@ pub fn print_status() -> Result<()> {
             } else {
                 format!(" as {who}")
             },
-            status.pending,
-            if p == Provider::Starlisten {
-                " (queue only)"
-            } else {
-                ""
-            }
+            status.pending
         );
     }
     println!("pending      {pending}");
@@ -1632,9 +1560,25 @@ mod tests {
         let batch = store.pending(Provider::Listenbrainz).unwrap();
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, id);
-        assert_eq!(batch[0].provider, Provider::Listenbrainz);
-        store.delivered(&batch[0]).unwrap();
-        assert!(store.pending(Provider::Listenbrainz).unwrap().is_empty());
+        let mut credentials = Credentials::default();
+        credentials.listenbrainz.token = "fixture".into();
+        let mut channel = delivery::Channel::default();
+        channel
+            .tick(
+                &store,
+                Provider::Listenbrainz,
+                true,
+                Arc::new(credentials),
+                None,
+                |_, _, _| Ok(vec![Outcome::Sent]),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !store.pending(Provider::Listenbrainz).unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            channel.relinquish(&store).unwrap();
+            thread::yield_now();
+        }
         let (providers, total) = store
             .provider_status(Scrobble::default(), &Credentials::default())
             .unwrap();

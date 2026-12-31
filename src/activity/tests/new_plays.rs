@@ -167,5 +167,8 @@ fn run_phase(phase: &str) {
         starlisten: matches!(phase, "restart" | "replay"),
         ..Default::default()
     };
-    run(rx, store, enabled, Arc::default());
+    // Exercise only qualification. No synthetic credential should reach a network.
+    run_with(rx, store, enabled, Arc::default(), |_, _, _| {
+        Err(Failure::Temporary(None))
+    });
 }

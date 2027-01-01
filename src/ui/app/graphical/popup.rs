@@ -1110,6 +1110,97 @@ mod tests {
     use super::*;
 
     #[test]
+    fn playlist_name_and_list_open_on_first_press_from_player() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config {
+            playlist_dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let vfs = Arc::new(crate::vfs::Vfs::local(dir.path().to_owned()));
+        let player = Player::new_embedded(vfs, None, None).unwrap();
+        let mut app = App::build_player(Arc::new(player), vec![], &cfg, true).unwrap();
+        for name in ["First", "Second"] {
+            std::fs::write(
+                dir.path().join(format!("{name}.m3u")),
+                format!("{name}.flac\n"),
+            )
+            .unwrap();
+        }
+        let mut rack = app.rack().unwrap();
+        rack.desktop = true;
+        rack.app.panels.playlist = true;
+        let v = Viewport {
+            width: 675,
+            height: 1800,
+            columns: 84,
+            rows: 112,
+            generation: 0,
+        };
+        for (index, name) in ["First", "Second"].into_iter().enumerate() {
+            rack.app.panels.focus = Focus::Player;
+            rack.scene(v);
+            let r = rack
+                .surface
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .filter(|h| h.action == "playlists")
+                .max_by_key(|h| {
+                    if index == 0 {
+                        h.rect.y
+                    } else {
+                        u16::MAX - h.rect.y
+                    }
+                })
+                .unwrap()
+                .rect;
+            if index == 1 {
+                assert!(!rack.folded.is_empty());
+                let panel = rack.surface.as_ref().unwrap();
+                for x in [r.x + 10, r.x + r.width - 10] {
+                    assert_eq!(panel.hit(x, r.y + 10).unwrap().action, "playlists");
+                }
+            }
+            let press = |rect: R| Input::Pointer {
+                action: "down".into(),
+                button: 0,
+                x: 0,
+                y: 0,
+                modifiers: 0,
+                pixel: Some([
+                    u32::from(rect.x + rect.width / 2),
+                    u32::from(rect.y + rect.height / 2),
+                ]),
+            };
+            rack.input(press(r));
+            assert!(rack.app.panels.picker);
+            assert!(!rack.folded.contains("playlist"));
+            rack.scene(v);
+            let row = rack
+                .surface
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .find(|h| h.action == format!("popup:row:{index}"))
+                .unwrap()
+                .rect;
+            rack.input(press(row));
+            assert_eq!(rack.app.queue.name, name);
+            assert!(!rack.app.panels.picker);
+            assert_eq!(
+                rack.app.player.queue.lock().unwrap().tracks()[0]
+                    .uri
+                    .to_string(),
+                format!("{name}.flac")
+            );
+            rack.folded.insert("playlist".into());
+        }
+        assert!(!rack.app.panels.picker);
+    }
+
+    #[test]
     fn playlist_picker_discovers_files_after_startup_and_loads_from_settings() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = crate::config::Config {

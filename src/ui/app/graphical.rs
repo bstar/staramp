@@ -625,7 +625,8 @@ impl Rack<'_> {
         // the same title strip as EQ and the shared native player.
         let header_colors = crate::embed::skin::colors(&self.palette());
         native::panel_header(&mut s, w, &header_colors);
-        let title_rect = R::new(18, 7, w.saturating_sub(166), 24);
+        let title_x = if title == "PLAYLIST" { 40 } else { 18 };
+        let title_rect = R::new(title_x, 7, w.saturating_sub(title_x + 148), 24);
         if !self.skins
             || !self.skin.label(
                 &mut s,
@@ -810,10 +811,20 @@ impl Rack<'_> {
         }
         // Header controls sit on top of the foldable title strip. Hits are
         // resolved back to front, just like the painted controls.
+        let fold_width = if name == "playlist" && self.app.import.is_none() {
+            // Reserve a separate +/- control so the whole playlist label opens the picker.
+            s.fill(R::new(17, 18, 10, 2), &c.dim, 0);
+            if folded {
+                s.fill(R::new(21, 14, 2, 10), &c.dim, 0);
+            }
+            30
+        } else {
+            s.width.saturating_sub(140)
+        };
         s.hits.insert(
             0,
             HitRegion {
-                rect: R::new(7, 3, s.width.saturating_sub(140), 32),
+                rect: R::new(7, 3, fold_width, 32),
                 action: format!("fold:{name}"),
             },
         );
@@ -1722,23 +1733,31 @@ impl Rack<'_> {
                 self.app.queue.items.len()
             )
         } else if self.app.filter_query().trim().is_empty() {
-            format!("· {}", self.app.queue.name)
+            format!("▾ {}", self.app.queue.name)
         } else {
             format!(
-                "· {} · /{}",
+                "▾ {} · /{}",
                 self.app.queue.name,
                 self.app.filter_query().trim()
             )
         };
-        let heading_width = w.saturating_sub(if review.is_some() { 220 } else { 444 });
+        let heading_x = if review.is_some() { 86 } else { 110 };
+        let heading_width = w.saturating_sub(if review.is_some() { 220 } else { 468 });
         classic::label(
             &mut s,
-            R::new(86, 8, heading_width, 24),
+            R::new(heading_x, 8, heading_width, 24),
             crate::ui::panels::player::truncate(&heading, usize::from(heading_width / 8)),
             &crate::embed::skin::tone(&self.palette(), "#bbc6d5", true),
             12,
             false,
         );
+        // The name opens saved playlists even with the track list folded.
+        if review.is_none() {
+            s.hits.push(HitRegion {
+                rect: R::new(37, 3, heading_width + heading_x - 37, 32),
+                action: "playlists".into(),
+            });
+        }
         // Match the gaps between the monospace labels, rather than their
         // starting positions: jump is three characters shorter than its peers.
         const HEADER_ADVANCE: u16 = 7;
@@ -2387,7 +2406,13 @@ impl Rack<'_> {
                     }
                 }
             }
-            "playlists" => a.handle(Action::OpenPlaylistPicker),
+            "playlists" => {
+                a.handle(Action::OpenPlaylistPicker);
+                if a.panels.picker {
+                    self.folded.remove("playlist");
+                    a.panels.focus = Focus::Playlist;
+                }
+            }
             "library" => a.open_library(),
             "sorting" => a.open_filter(),
             "gravity" => a.open_gravity(),
@@ -3708,6 +3733,7 @@ impl Controller for Rack<'_> {
                         .filter(|hit| {
                             hit.action.starts_with("fold:")
                                 || hit.action.starts_with("close:")
+                                || hit.action == "playlists"
                                 || matches!(
                                     hit.action.as_str(),
                                     "panels" | "theme-next" | "help" | "crossfade"

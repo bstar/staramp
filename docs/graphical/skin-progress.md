@@ -59,9 +59,9 @@ review hid each header through a restart. Both panels reopened from **panels**.
 The import test also verified that the regular config stayed byte-for-byte
 unchanged.
 
-The player stays open. Click a title or use Alt+2 through Alt+5 to fold or restore EQ, Album,
-Activity and Playlist independently. The title strips remain clickable in both
-states without chevrons. Use `native --reduced-motion` to disable clock
+The player stays open. Use Alt+2 through Alt+5 to fold or restore EQ, Album,
+Activity and Playlist independently. Click the playlist title or name to select
+a saved playlist. Its separate +/− control folds or restores the list. Use `native --reduced-motion` to disable clock
 interpolation. Windows and panels request a minimum of 364 × 230.
 Below 576 pixels wide or 360 pixels tall, the viewer scales the rack and its
 hit regions together. Both 586- and 729-pixel Playtronics panels remain at

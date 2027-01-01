@@ -60,7 +60,7 @@ All of these are off until you turn them on.
 | `[art] fetch` | look covers up on the Cover Art Archive when the files have none |
 | `[art] viewer` | optional image-viewer argv list; the full-resolution image path is appended |
 | `[scrobble] lastfm` / `listenbrainz` | submit eligible tagged listens to that provider. See [Listening](listening.md) |
-| `[scrobble] starlisten` | send now playing and eligible listens to [star/LISTEN](listening.md#starlisten-queue). Defaults to false |
+| `[scrobble] starlisten` | send now playing and eligible listens to [str/LISTEN](listening.md#strlisten-queue). Defaults to false |
 | `[discord] enabled` / `client_id` | publish the playing track to Discord Rich Presence. See [Listening](listening.md#discord-rich-presence) |
 | `[journey]` | Gravity Queue defaults: preset, intensity, artist spacing and variety, minimum match, seed. See [Gravity Queue](gravity-queue.md) |
 

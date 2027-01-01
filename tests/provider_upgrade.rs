@@ -74,7 +74,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
             serde_json::json!([
                 {"name":"Last.fm","enabled":true,"authenticated":true,"username":"first","pending":2},
                 {"name":"ListenBrainz","enabled":false,"authenticated":true,"username":"second","pending":1},
-                {"name":"star/LISTEN","enabled":false,"authenticated":false,"username":"","pending":0}
+                {"name":"str/LISTEN","enabled":false,"authenticated":false,"username":"","pending":0}
             ])
         );
         assert_eq!(snapshot["pending"], 3);
@@ -82,7 +82,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
             assert_eq!(snapshot["recent"][index]["state"], *state);
         }
         let status = scrobble(root, &["status"]);
-        assert!(status.contains("star/LISTEN") && !status.contains("queue only"));
+        assert!(status.contains("str/LISTEN") && !status.contains("queue only"));
         assert_eq!(fs::read_to_string(&private).unwrap(), accounts);
         assert_eq!(fs::read_to_string(&config).unwrap(), flags);
         let db = Connection::open(&copy).unwrap();

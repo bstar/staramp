@@ -118,7 +118,7 @@ impl Provider {
         match self {
             Provider::Lastfm => "Last.fm",
             Provider::Listenbrainz => "ListenBrainz",
-            Provider::Starlisten => "star/LISTEN",
+            Provider::Starlisten => "str/LISTEN",
         }
     }
 }
@@ -462,7 +462,7 @@ impl Store {
 
     fn insert_delivery(conn: &Connection, id: i64, provider: Provider) -> Result<bool> {
         // Old two-provider workers send *any* unfamiliar pending key to
-        // ListenBrainz. Keep staged star/LISTEN rows out of that dispatch
+        // ListenBrainz. Keep staged str/LISTEN rows out of that dispatch
         // path, including when an older window still shares this database.
         let state = match provider {
             Provider::Lastfm | Provider::Listenbrainz => "pending",
@@ -1432,8 +1432,8 @@ pub fn auth(provider: Provider) -> Result<()> {
             authenticate_listenbrainz(token)?;
         }
         Provider::Starlisten => {
-            let server = prompt("star/LISTEN HTTPS server", false)?;
-            let token = prompt("star/LISTEN device token", true)?;
+            let server = prompt("str/LISTEN HTTPS server", false)?;
+            let token = prompt("str/LISTEN device token", true)?;
             starlisten::Credentials::check(&server, &token)?.save()?;
         }
     }
@@ -1619,7 +1619,7 @@ mod tests {
             providers.iter().map(|s| s.pending).collect::<Vec<_>>(),
             [56, 0, 1]
         );
-        // Even a legacy worker must not select a staged star/LISTEN row.
+        // Even a legacy worker must not select a staged str/LISTEN row.
         let legacy: i64 = store
             .conn
             .query_row(

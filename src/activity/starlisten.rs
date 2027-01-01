@@ -58,7 +58,7 @@ impl Qualification {
         if let Self::Pending(event) = self {
             match event.queue(&store.conn, id) {
                 Ok(()) => *self = Self::Done,
-                Err(_) => tracing::warn!("cannot persist star/LISTEN event"),
+                Err(_) => tracing::warn!("cannot persist str/LISTEN event"),
             }
         }
     }
@@ -172,7 +172,7 @@ impl Event {
                     self.mb.artist
                 ],
             )?;
-            ensure!(inserted == 1, "missing star/LISTEN playback attempt");
+            ensure!(inserted == 1, "missing str/LISTEN playback attempt");
         }
         Ok(())
     }

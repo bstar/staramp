@@ -1592,7 +1592,10 @@ impl Rack<'_> {
         let local = ("LOCAL HISTORY".to_string(), ("Recording", true));
         let providers = Provider::ALL.into_iter().map(|provider| {
             (
-                provider.label().to_ascii_uppercase(),
+                match provider {
+                    Provider::Starlisten => provider.label().to_owned(),
+                    _ => provider.label().to_ascii_uppercase(),
+                },
                 provider_state(snap, provider),
             )
         });
@@ -4807,7 +4810,7 @@ impl App {
             "LOCAL HISTORY",
             "LAST.FM",
             "LISTENBRAINZ",
-            "STAR/LISTEN",
+            "str/LISTEN",
             "LISTENED",
             "TRACK / ARTIST",
             "DELIVERY",

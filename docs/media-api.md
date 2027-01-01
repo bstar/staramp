@@ -1,7 +1,7 @@
 # Private media API v1
 
 A paired player talks directly to its star/AMP music host. Browsing, streaming
-and control work independently of star/LISTEN. The playback owner alone tracks
+and control work independently of str/LISTEN. The playback owner alone tracks
 listening time. Reading bytes, observing a session or sending a command never
 submits a listen.
 
@@ -430,7 +430,7 @@ A missing track on first submission returns 404 `not_found`. An ineligible
 listen returns 422 `ineligible`. These errors do not queue new deliveries.
 
 The host maps each device and occurrence pair to one `event_id`. It uses
-that ID for star/LISTEN retries under the verified host token's device ID.
+that ID for str/LISTEN retries under the verified host token's device ID.
 The paired phone's ID stays in the local receipt. Leave `serve` running for
 mobile delivery. Restarting it resumes outstanding work. The desktop
 playback owner continues to submit desktop plays independently.

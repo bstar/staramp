@@ -2853,9 +2853,9 @@ impl App {
             self.edit.auth = None;
             match checked.and_then(|credentials| credentials.save()) {
                 Ok(()) => {
-                    self.note("star/LISTEN connected · enable submissions in Activity".into())
+                    self.note("str/LISTEN connected · enable submissions in Activity".into())
                 }
-                Err(e) => self.note(format!("star/LISTEN: {e}")),
+                Err(e) => self.note(format!("str/LISTEN: {e}")),
             }
             return;
         }
@@ -8690,13 +8690,13 @@ impl App {
                     vec![settings::Row::setting("authorization", &pending.url)],
                 ),
                 AuthInput::StarlistenServer(value) => (
-                    "STAR/LISTEN",
+                    "str/LISTEN",
                     "enter HTTPS server address · enter next · esc cancel",
                     "enter next · esc cancel",
                     vec![settings::Row::setting("server", format!("{value}▂"))],
                 ),
                 AuthInput::StarlistenToken { value, .. } => (
-                    "STAR/LISTEN",
+                    "str/LISTEN",
                     "paste device token · enter test write access · esc cancel",
                     "enter test and save · esc cancel",
                     vec![settings::Row::setting(
@@ -8705,7 +8705,7 @@ impl App {
                     )],
                 ),
                 AuthInput::CheckingStarlisten(_) => (
-                    "STAR/LISTEN",
+                    "str/LISTEN",
                     "checking write access…",
                     "esc cancel",
                     vec![settings::Row::action("checking HTTPS connection…")],
@@ -9555,7 +9555,7 @@ impl App {
                         Row::action("authenticate ListenBrainz…"),
                         Setting::AuthListenbrainz,
                     ),
-                    (Row::action("connect star/LISTEN…"), Setting::AuthStarlisten),
+                    (Row::action("connect str/LISTEN…"), Setting::AuthStarlisten),
                 ]);
                 ("listening activity and scrobbling".into(), rows)
             }

@@ -1,7 +1,7 @@
 # Listening history, scrobbling and Discord
 
 Local history is always on and needs nothing. Last.fm, ListenBrainz,
-star/LISTEN and Discord are independent and off by default.
+str/LISTEN and Discord are independent and off by default.
 
 ## Local listening history
 
@@ -53,15 +53,15 @@ staramp scrobble logout lastfm
 Last.fm wants an API key and shared secret from your own Last.fm API
 application. ListenBrainz wants the user token from your profile.
 
-### star/LISTEN queue
+### str/LISTEN queue
 
-Choose **connect star/LISTEN** in Activity settings or run
+Choose **connect str/LISTEN** in Activity settings or run
 `staramp scrobble auth starlisten`. Enter the HTTPS server address without
 a path, then paste the device token at the masked prompt. The player checks
 write access before saving the server, device identity and token together in
 `credentials.toml`. Connecting leaves the enable switch unchanged.
 
-Turn on **star/LISTEN** in Activity settings or set `starlisten = true`
+Turn on **str/LISTEN** in Activity settings or set `starlisten = true`
 under `[scrobble]`. The default is off. The switch must be on when a tagged
 track first qualifies. For a three-minute song, that happens after 90 seconds
 of listening. Turning the switch on at 89 seconds includes that play once it
@@ -91,7 +91,7 @@ the saved switch. Queued rows stay in the activity database.
 
 Each provider sends independently. The playback owner can keep recording
 listens while a provider is offline. Pending submissions and retry deadlines
-survive shutdown. star/LISTEN recognizes the original event ID if a reply
+survive shutdown. str/LISTEN recognizes the original event ID if a reply
 was lost after the server saved a listen.
 
 - Temporary failures start a 30-second wait. Each consecutive failure
@@ -99,7 +99,7 @@ was lost after the server saved a listen.
   **Retry** in Activity settings can shorten the local wait. It always
   respects a server's retry deadline.
 - If a provider rejects your credentials, reconnect that provider with
-  valid credentials. For star/LISTEN, use the same account and device to
+  valid credentials. For str/LISTEN, use the same account and device to
   resume the matching queue.
 - A rejected listen stays in local history with an error. Other listens
   can still go through. The pending count includes all unsent records,
@@ -118,7 +118,7 @@ be on for delivery. Queue status includes both sources.
 
 - Eligible listens need real artist and title tags and more than 30 seconds
   of duration. Filenames are never invented as metadata.
-- star/LISTEN receives the event and device IDs, original UTC start time,
+- str/LISTEN receives the event and device IDs, original UTC start time,
   artist, title, duration, source and available album and MusicBrainz tags.
   The player withholds listens with recognizable paths, URLs or credential
   patterns in the tags.

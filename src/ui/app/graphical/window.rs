@@ -895,6 +895,51 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn channel_keeps_the_rack_surface_clear_and_reserves_controls() {
+        let colors = crate::embed::skin::colors(&crate::embed::skin::REFERENCE_PALETTE);
+        for width in [480, 650, 675, 760] {
+            for perfect in [false, true] {
+                for name in [
+                    "Output · local",
+                    "Studio USB interface · Headphone output · 24-bit / 96 kHz",
+                ] {
+                    let mut header = Surface::new(width, 38, "#25292c".into());
+                    channel_header(&mut header, name, perfect, &colors);
+                    for scale in [1, 2] {
+                        let s = header.clone().at_density(scale).unwrap();
+                        s.validate().unwrap();
+                        let mut signals = 0;
+                        for node in &s.nodes {
+                            let r = node.rect();
+                            assert!(r.x + r.width <= (width - 194) * scale);
+                            match node {
+                                Primitive::Text { text, .. } if text == "bit-perfect" => {
+                                    signals += 1
+                                }
+                                Primitive::Fill { .. } => assert_eq!(r.width, 5 * scale),
+                                _ => {}
+                            }
+                        }
+                        assert_eq!(signals, usize::from(perfect));
+                        let base = RgbaImage::from_pixel(
+                            s.width.into(),
+                            s.height.into(),
+                            starcore::image::Rgba([37, 41, 44, 255]),
+                        );
+                        let rendered = SurfaceOverlayRenderer::new("monospace")
+                            .render(&base, &s)
+                            .unwrap();
+                        assert_eq!(rendered.get_pixel(10, 10), base.get_pixel(10, 10));
+                        assert!(rendered
+                            .pixels()
+                            .any(|pixel| pixel.0 == [255, 149, 214, 255]));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn keycaps_keep_pointer_feedback_without_a_second_hover_box() {
         for action in [
             "previous",

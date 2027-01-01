@@ -298,6 +298,39 @@ fn hex(c: crate::theme::color::Rgb) -> String {
 fn label(s: &mut Surface, c: &Colors, r: R, text: impl Into<String>, font: u16, bold: bool) {
     classic::label(s, r, text, &c.ink, font, bold);
 }
+// Channel shares the rack's existing title surface. Keep the utility
+// targets fixed while the device name and signal state change.
+fn channel_header(s: &mut Surface, output: &str, bit_perfect: bool, c: &Colors) {
+    let left = 39;
+    let end = s.width.saturating_sub(194);
+    let signal = if bit_perfect { 99 } else { 0 };
+    let available = end.saturating_sub(left + signal);
+    if available < 7 {
+        return;
+    }
+    s.nodes.push(Primitive::Path {
+        rect: R::new(16, 12, 16, 16),
+        points: vec![[1, 8], [3, 8], [5, 3], [8, 13], [10, 5], [12, 8], [15, 8]],
+        color: "#ff95d6".into(),
+        width: 2,
+    });
+    let name = crate::ui::panels::player::truncate(output, usize::from(available / 7));
+    let width = (name.width() * 7).min(usize::from(available)) as u16;
+    classic::label(s, R::new(left, 5, available, 30), name, &c.ink, 11, false);
+    if bit_perfect {
+        let x = left + width + 10;
+        s.fill(R::new(x, 17, 5, 5), "#8ddbc2", 2);
+        classic::label(
+            s,
+            R::new(x + 11, 5, 78, 30),
+            "bit-perfect",
+            "#8ddbc2",
+            11,
+            false,
+        );
+    }
+}
+
 fn key(code: &str) -> Option<KeyCode> {
     if let Some(s) = code.strip_prefix("char:") {
         let mut cs = s.chars();
@@ -728,17 +761,19 @@ impl Rack<'_> {
         } else {
             native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
         };
-        // Reserve the extra header control only in the rack.
         if self.docked {
-            player.nodes.retain(|node| {
+            // STAR/WM supplies the wordmark. Channel owns the signal label.
+            player.retain_nodes(|node| {
                 !matches!(node,
-                Primitive::Text { text, rect, .. } if rect.y == 7 && text == "star/AMP")
+                Primitive::Text { text, rect, .. }
+                if (rect.y == 7 && text == "star/AMP") || (rect.y == 5 && text == "bit-perfect"))
             });
-        }
-        for node in &mut player.nodes {
-            if let Primitive::Text { text, rect, .. } = node {
-                if text == "bit-perfect" && rect.y == 5 {
-                    rect.x = rect.x.saturating_sub(66);
+        } else {
+            for node in &mut player.nodes {
+                if let Primitive::Text { text, rect, .. } = node {
+                    if text == "bit-perfect" && rect.y == 5 {
+                        rect.x = rect.x.saturating_sub(66);
+                    }
                 }
             }
         }
@@ -775,7 +810,9 @@ impl Rack<'_> {
                         .map(|(s, _)| s.as_str())
                 })
                 .unwrap_or(output);
-            if right > left + 40 {
+            if self.docked {
+                channel_header(surface, status, state.bit_perfect, &c);
+            } else if right > left + 40 {
                 classic::label(
                     surface,
                     R::new(left, 5, right - left, 30),

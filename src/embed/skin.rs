@@ -1023,7 +1023,7 @@ impl native::PlayerArtwork for PlayerSkin {
     fn button(&self, s: &mut Surface, rect: PixelRect, action: &str, active: bool) {
         let kind = self.button_kind(action, active);
         if self.crossfade.is_some() && keycaps::action(action) {
-            keycaps::paint(s, rect, kind, active);
+            keycaps::paint(s, rect, kind, active, self.density);
             return;
         }
         if transport_button(action) {

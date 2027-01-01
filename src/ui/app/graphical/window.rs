@@ -897,7 +897,14 @@ mod tests {
     #[test]
     fn keycaps_keep_pointer_feedback_without_a_second_hover_box() {
         for action in [
-            "previous", "play", "pause", "stop", "next", "shuffle", "repeat", "crossfade",
+            "previous",
+            "play",
+            "pause",
+            "stop",
+            "next",
+            "shuffle",
+            "repeat",
+            "crossfade",
         ] {
             let mut surface = Surface::new(80, 40, "#16181a".into());
             surface.hits.push(HitRegion {

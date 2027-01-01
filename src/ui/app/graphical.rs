@@ -730,8 +730,10 @@ impl Rack<'_> {
         };
         // Reserve the extra header control only in the rack.
         if self.docked {
-            player.nodes.retain(|node| !matches!(node,
-                Primitive::Text { text, rect, .. } if rect.y == 7 && text == "star/AMP"));
+            player.nodes.retain(|node| {
+                !matches!(node,
+                Primitive::Text { text, rect, .. } if rect.y == 7 && text == "star/AMP")
+            });
         }
         for node in &mut player.nodes {
             if let Primitive::Text { text, rect, .. } = node {
@@ -3533,8 +3535,8 @@ impl Controller for Rack<'_> {
                     let modifiers = KeyModifiers::from_bits_truncate(modifiers);
                     if self.desktop && !self.overlay && modifiers == KeyModifiers::ALT {
                         if let KeyCode::Char(n @ '2'..='5') = code {
-                            let name = ["eq", "album", "activity", "playlist"]
-                                [n as usize - '2' as usize];
+                            let name =
+                                ["eq", "album", "activity", "playlist"][n as usize - '2' as usize];
                             self.action(&format!("fold:{name}"), 0, 0);
                             return;
                         }

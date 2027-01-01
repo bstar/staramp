@@ -932,7 +932,7 @@ mod tests {
                         assert_eq!(rendered.get_pixel(10, 10), base.get_pixel(10, 10));
                         assert!(rendered
                             .pixels()
-                            .any(|pixel| pixel.0 == [255, 149, 214, 255]));
+                            .any(|pixel| pixel.0 == [206, 125, 176, 255]));
                     }
                 }
             }

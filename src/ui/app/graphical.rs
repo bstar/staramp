@@ -311,7 +311,7 @@ fn channel_header(s: &mut Surface, output: &str, bit_perfect: bool, c: &Colors) 
     s.nodes.push(Primitive::Path {
         rect: R::new(16, 12, 16, 16),
         points: vec![[1, 8], [3, 8], [5, 3], [8, 13], [10, 5], [12, 8], [15, 8]],
-        color: "#ff95d6".into(),
+        color: "#ce7db0".into(),
         width: 2,
     });
     let name = crate::ui::panels::player::truncate(output, usize::from(available / 7));

@@ -1,5 +1,7 @@
 //! AMP-owned player artwork. Standalone and embedding use the same real state,
 //! controls and geometry; CORE owns sprites, density and transport.
+mod keycaps;
+
 use super::{native, render::PlayerRenderState, GraphicsConfig, Palette};
 use anyhow::{Context, Result};
 use starcore::native_surface::{
@@ -859,6 +861,9 @@ impl native::PlayerArtwork for PlayerSkin {
         centered: bool,
     ) -> bool {
         let _ = centered;
+        if self.crossfade.is_some() && keycaps::label(s, rect, text, color, self.density) {
+            return true;
+        }
         self.button_label(s, rect, text, color)
     }
     fn clock(&self, s: &mut Surface, origin: [u16; 2], value: &str, color: &str, dither: bool) {
@@ -916,6 +921,10 @@ impl native::PlayerArtwork for PlayerSkin {
             "next" => 4,
             _ => return,
         };
+        let mut rect = rect;
+        if self.crossfade.is_some() {
+            rect.y = rect.y.saturating_sub(2);
+        }
         self.glyph(
             s,
             rect,
@@ -966,6 +975,9 @@ impl native::PlayerArtwork for PlayerSkin {
         use starcore::theme::color::Rgb;
         let p = self.palette.expect("prepared skin palette");
         let kind = self.button_kind(action, active);
+        if self.crossfade.is_some() && keycaps::action(action) {
+            return keycaps::ink(kind, active).into();
+        }
         if p == SILVER_PALETTE && transport_button(action) {
             return if kind == "button-disabled" {
                 "#404f5e"
@@ -1008,6 +1020,10 @@ impl native::PlayerArtwork for PlayerSkin {
     }
     fn button(&self, s: &mut Surface, rect: PixelRect, action: &str, active: bool) {
         let kind = self.button_kind(action, active);
+        if self.crossfade.is_some() && keycaps::action(action) {
+            keycaps::paint(s, rect, kind, active);
+            return;
+        }
         if transport_button(action) {
             if self.palette == Some(SILVER_PALETTE) {
                 let name = format!("silver-{kind}");
@@ -1090,6 +1106,84 @@ mod tests {
             error: [240, 60, 60],
         }
     }
+    #[test]
+    fn native_keycaps_keep_hits_and_bitmap_labels_at_both_densities() {
+        use starcore::terminal_graphics::renderer::SurfaceOverlayRenderer;
+        let mut skin = PlayerSkin::new().unwrap();
+        skin.crossfade = Some(false);
+        let mut player = state();
+        player.shuffled = true;
+        let dock = skin
+            .logical_surface(
+                675,
+                230,
+                GraphicsConfig {
+                    cell_width: 8,
+                    cell_height: 16,
+                },
+                &palette(),
+                &player,
+                0,
+                1,
+            )
+            .unwrap();
+        let dock_image = SurfaceOverlayRenderer::new("monospace")
+            .render(&starcore::image::RgbaImage::new(675, 230), &dock)
+            .unwrap();
+        assert!(dock_image.pixels().any(|p| p.0 == [240, 242, 244, 255]));
+        assert!(dock_image.pixels().any(|p| p.0 == [255, 149, 214, 255]));
+        for density in [1, 2] {
+            let surface = skin
+                .surface_at_density(
+                    1352 * density,
+                    230 * density,
+                    GraphicsConfig {
+                        cell_width: 8 * density,
+                        cell_height: 16 * density,
+                    },
+                    &palette(),
+                    &player,
+                    0,
+                    density,
+                )
+                .unwrap();
+            let image = SurfaceOverlayRenderer::new("monospace")
+                .render(
+                    &starcore::image::RgbaImage::new(
+                        u32::from(surface.width),
+                        u32::from(surface.height),
+                    ),
+                    &surface,
+                )
+                .unwrap();
+            for action in [
+                "previous",
+                "play",
+                "stop",
+                "next",
+                "shuffle",
+                "repeat",
+                "crossfade",
+            ] {
+                let mut hits = surface.hits.iter().filter(|h| h.action == action);
+                let r = hits.next().unwrap().rect;
+                assert!(hits.next().is_none());
+                if action == "shuffle" {
+                    let cap = starcore::image::imageops::crop_imm(
+                        &image,
+                        r.x.into(),
+                        r.y.into(),
+                        r.width.into(),
+                        r.height.into(),
+                    )
+                    .to_image();
+                    assert!(cap.pixels().any(|p| p.0 == [255, 149, 214, 255]));
+                    assert!(cap.pixels().any(|p| p.0 == [25, 22, 27, 255]));
+                }
+            }
+        }
+    }
+
     #[test]
     fn thicker_seek_bar_renders_played_buffered_and_empty_at_both_densities() {
         use starcore::terminal_graphics::renderer::SurfaceOverlayRenderer;

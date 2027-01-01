@@ -9,6 +9,15 @@ hashes. Design selection is separate from acceptance of the application.
 
 ## Production implementation
 
+### Native transport
+
+The desktop and docked players use raised Keycaps controls. The Console
+lettering for Shuffle, Repeat and Fade has its own 5×7 pixel masks. At 2×
+each logical dot occupies exactly four physical pixels. Inactive lettering
+uses soft white (#F0F2F4). Selected controls use dark ink (#19161B) on pink.
+The skin tests render the 675-pixel dock and verify the seven transport
+actions at 1× and 2× with one hit region per action.
+
 ### Player name
 
 The main module reads `s t a r / A M P` in the expanded and folded rack.

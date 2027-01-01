@@ -1,6 +1,8 @@
 //! AMP-owned player artwork. Standalone and embedding use the same real state,
 //! controls and geometry; CORE owns sprites, density and transport.
 mod keycaps;
+#[cfg(feature = "native-window")]
+pub(crate) use keycaps::action as keycap_action;
 
 use super::{native, render::PlayerRenderState, GraphicsConfig, Palette};
 use anyhow::{Context, Result};

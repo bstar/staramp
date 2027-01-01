@@ -2,7 +2,7 @@
 use super::{PixelRect, Primitive, Surface};
 use std::sync::OnceLock;
 
-pub(super) fn action(name: &str) -> bool {
+pub(crate) fn action(name: &str) -> bool {
     super::transport_button(name) || matches!(name, "shuffle" | "repeat" | "crossfade")
 }
 
@@ -21,6 +21,12 @@ pub(super) fn paint(s: &mut Surface, r: PixelRect, kind: &str, active: bool) {
         ("#ffdaed", "#ff95d6", "#a45689")
     } else {
         ("#414750", "#262a30", "#191c1f")
+    };
+    // Light the face only. Keep the bevel, shadow and glyph contrast stable.
+    let face = match (kind, lit) {
+        ("button-hover", true) => "#ffa3dc",
+        ("button-hover", false) => "#30353c",
+        _ => face,
     };
     let lip = if down { 1 } else { 3 };
     let mut rect = r;
@@ -42,7 +48,7 @@ pub(super) fn paint(s: &mut Surface, r: PixelRect, kind: &str, active: bool) {
     rect.y += 1;
     rect.height -= 1;
     s.fill(rect, face, 2);
-    if matches!(kind, "button-hover" | "button-focus") {
+    if kind == "button-focus" {
         s.nodes.push(Primitive::Border {
             rect,
             color: "#99e3ff".into(),

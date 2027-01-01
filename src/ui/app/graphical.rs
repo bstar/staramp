@@ -688,8 +688,7 @@ impl Rack<'_> {
         };
         self.skin.crossfade = self.desktop.then(|| self.app.player.crossfade());
         let deck_h = 230.min(h - 40);
-        let folded = self.folded.contains("player");
-        let player_h = if folded { 38 } else { deck_h + strip };
+        let player_h = deck_h + strip;
         let graphics = GraphicsConfig {
             cell_width: 8,
             cell_height: 16,
@@ -697,36 +696,8 @@ impl Rack<'_> {
 
         let deck = self
             .chrome()
-            .filter(|_| !folded)
             .and_then(|chrome| deck::surface(w - 16, deck_h, graphics, &palette, &state, chrome));
-        let mut player = if folded {
-            let mut header = self.deck_window(w, player_h, &c);
-            let position = state.position as u64;
-            let summary = format!(
-                "{}  {}:{:02}  {}",
-                if state.loading {
-                    "BUFFERING"
-                } else {
-                    match state.state {
-                        PlayState::Playing => "PLAY",
-                        PlayState::Paused => "PAUSE",
-                        PlayState::Stopped => "STOP",
-                    }
-                },
-                position / 60,
-                position % 60,
-                state.title
-            );
-            classic::label(
-                &mut header,
-                R::new(176, 7, w.saturating_sub(376), 24),
-                summary,
-                &c.ink,
-                12,
-                false,
-            );
-            header
-        } else if let Some(deck) = deck {
+        let mut player = if let Some(deck) = deck {
             let mut s = self.deck_window(w, player_h, &c);
             append(
                 &mut s,
@@ -757,13 +728,12 @@ impl Rack<'_> {
             native::classic_surface(w, player_h, graphics, &palette, &state, self.radius)
         };
         // Reserve the extra header control only in the rack.
+        if self.docked {
+            player.nodes.retain(|node| !matches!(node,
+                Primitive::Text { text, rect, .. } if rect.y == 7 && text == "star/AMP"));
+        }
         for node in &mut player.nodes {
             if let Primitive::Text { text, rect, .. } = node {
-                // The compositor supplies the wordmark for docked windows.
-                // Label the existing fold target instead of repeating the name.
-                if self.docked && rect.y == 7 && text == "star/AMP" {
-                    *text = if folded { "Expand" } else { "Collapse" }.into();
-                }
                 if text == "bit-perfect" && rect.y == 5 {
                     rect.x = rect.x.saturating_sub(66);
                 }
@@ -780,7 +750,7 @@ impl Rack<'_> {
             self.focus_outline(&mut player);
         }
         append(surface, player, 0, 0, 0..player_h, density, "player");
-        if !folded && self.desktop {
+        if self.desktop {
             let left = 164;
             let right = w.saturating_sub(if state.bit_perfect { 294 } else { 194 });
             let output = if crate::audio::relay::enabled() {
@@ -813,10 +783,6 @@ impl Rack<'_> {
                 );
             }
         }
-        surface.hits.push(HitRegion {
-            rect: R::new(7, 3, 154, 32),
-            action: "fold:player".into(),
-        });
         let action = "close:app";
         self.header_controls(surface, &c, "settings:player", action);
         player_h
@@ -2366,6 +2332,9 @@ impl Rack<'_> {
     fn action(&mut self, name: &str, x: u16, y: u16) {
         tracing::debug!(action = name, x, y, "Graphical control activated");
         if let Some(module) = name.strip_prefix("fold:") {
+            if module == "player" {
+                return;
+            }
             if !self.folded.remove(module) {
                 self.folded.insert(module.to_owned());
             }
@@ -3538,9 +3507,9 @@ impl Controller for Rack<'_> {
                     }
                     let modifiers = KeyModifiers::from_bits_truncate(modifiers);
                     if self.desktop && !self.overlay && modifiers == KeyModifiers::ALT {
-                        if let KeyCode::Char(n @ '1'..='5') = code {
-                            let name = ["player", "eq", "album", "activity", "playlist"]
-                                [n as usize - '1' as usize];
+                        if let KeyCode::Char(n @ '2'..='5') = code {
+                            let name = ["eq", "album", "activity", "playlist"]
+                                [n as usize - '2' as usize];
                             self.action(&format!("fold:{name}"), 0, 0);
                             return;
                         }

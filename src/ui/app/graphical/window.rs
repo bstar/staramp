@@ -230,7 +230,7 @@ fn rack_pixel(at: u32, extent: u32, scene: u32) -> u32 {
 struct Hover {
     rect: R,
     icon: CursorIcon,
-    close: bool,
+    self_painted: bool,
 }
 
 fn hover_at(surface: &Surface, x: u16, y: u16) -> Option<Hover> {
@@ -269,7 +269,8 @@ fn hover_at(surface: &Surface, x: u16, y: u16) -> Option<Hover> {
     Some(Hover {
         rect,
         icon,
-        close: viewfinder::is_close(&hit.action),
+        self_painted: viewfinder::is_close(&hit.action)
+            || crate::embed::skin::keycap_action(&hit.action),
     })
 }
 
@@ -277,7 +278,7 @@ impl Hover {
     // Tint only the hit rectangle on the freshly rendered frame. The cached
     // skin stays untouched and partial meter updates retain the same feedback.
     fn paint(self, image: &mut RgbaImage, inset: u16, accent: [u8; 3]) {
-        if self.close {
+        if self.self_painted {
             return;
         }
         let r = self.rect;
@@ -846,27 +847,29 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
         assert_eq!(rack.modules[2].2, 38);
         assert_eq!(rack.modules[0].2, EQ_HEIGHT);
         assert!(rack.modules[3].2 > original[3].2);
-        for name in ["player", "playlist", "eq"] {
+        for name in ["playlist", "eq"] {
             toggle(rack, name)
         }
-        assert_eq!(rack.modules[0].1, 46);
+        assert_eq!(rack.modules[0].1, original[0].1);
         assert!(rack.modules.iter().all(|m| m.2 == 38));
         assert_eq!(
             u32::from(rack.player_strip(&mut Clock::default(), false)?.height),
-            38 * scale
+            230 * scale
         );
-        for name in ["activity", "eq", "playlist", "album", "player"] {
+        for name in ["activity", "eq", "playlist", "album"] {
             toggle(rack, name)
         }
         assert_eq!(rack.modules, original);
         assert!(rack.folded.is_empty());
-        for expected in [true, false] {
+        assert!(!strip.hits.iter().any(|h| h.action == "fold:player"));
+        rack.action("fold:player", 0, 0);
+        {
             rack.input(Input::Key {
                 code: "char:1".into(),
                 modifiers: KeyModifiers::ALT.bits(),
             });
             rack.scene(v);
-            assert_eq!(rack.folded.contains("player"), expected);
+            assert!(!rack.folded.contains("player"));
         }
         let snap = rack.snapshot();
         owner.state.position_frames.store(at + 4410, Relaxed);
@@ -891,6 +894,24 @@ pub(super) fn verify_layout(rack: &mut Rack<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keycaps_keep_pointer_feedback_without_a_second_hover_box() {
+        for action in [
+            "previous", "play", "pause", "stop", "next", "shuffle", "repeat", "crossfade",
+        ] {
+            let mut surface = Surface::new(80, 40, "#16181a".into());
+            surface.hits.push(HitRegion {
+                rect: R::new(0, 0, 80, 40),
+                action: action.into(),
+            });
+            let hover = hover_at(&surface, 20, 10).unwrap();
+            assert_eq!(hover.icon, CursorIcon::Pointer);
+            let mut image = RgbaImage::new(80, 40);
+            hover.paint(&mut image, 0, [120, 200, 240]);
+            assert!(image.as_raw().iter().all(|&byte| byte == 0), "{action}");
+        }
+    }
+
     #[test]
     fn hover_respects_layering_and_stays_inside_the_target() {
         let mut s = Surface::new(100, 100, "#16181a".into());

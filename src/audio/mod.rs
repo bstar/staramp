@@ -1,4 +1,5 @@
 pub mod decode;
+pub mod desktop;
 pub mod dsp;
 pub mod engine;
 pub mod output;

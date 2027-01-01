@@ -90,7 +90,7 @@ class Window:
         self.process.wait(timeout=8)
 
 
-def run(root, stack, binary):
+def run(root, stack, binary, tls=None):
     data, music, runtime = (root / name for name in ("data", "music", "run"))
     for path in (data, music, runtime):
         path.mkdir(mode=0o700)
@@ -103,6 +103,8 @@ def run(root, stack, binary):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
                     "-t", "600", "-metadata", "artist=Pier", "-metadata", "album=Nightfall",
                     "-metadata", "title=Signal", music / "song.flac"], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", music / "song.flac", "-c", "copy",
+                    "-metadata", "title=Transit", music / "two.flac"], check=True)
     busy = stack.enter_context(socket.socket())
     busy.bind(("127.0.0.1", 0))
     busy.listen()
@@ -132,6 +134,13 @@ def run(root, stack, binary):
     owner = window("first")
     owner.until("Off")
     assert not list(data.glob("media-tls-*"))
+    if tls:
+        # The offline dev shell can use a disposable pre-generated loopback identity.
+        directory = data / "media-tls-127.0.0.1"
+        directory.mkdir(mode=0o700)
+        for name in ("host.pem", "host.key"):
+            (directory / name).write_bytes((tls / name).read_bytes())
+            (directory / name).chmod(0o600)
     owner.choose(0)
     owner.until("Port busy")
     owner.until("Retry hosting")
@@ -183,6 +192,7 @@ def run(root, stack, binary):
     albums = request("albums", 200, token)["items"]
     assert albums[0]["title"] == "Nightfall"
     assert request("albums/" + albums[0]["id"], 200, token)["track_ids"]
+    assert "desktop" not in request("devices", 200, token)
     request("queue", 403, token)
     request("sessions/s_other/control", 403, token, {})
     print("Library-only pairing, album, denied playback/control and device listing verified", flush=True)
@@ -227,17 +237,59 @@ def run(root, stack, binary):
     other = request("pair", 200, body={"code": owner.invite()})
     assert other["permissions"] == ["playback", "remote-control"]
     request("albums", 403, other["credential"])
-    request("queue", 200, other["credential"])
+    phone = other["credential"]
+    inventory = request("devices", 200, phone)
+    desktop = inventory["desktop"]
+    assert desktop["name"] and desktop["id"] != inventory["device_id"]
+    target = "sessions/" + desktop["session_id"]
+    local = "sessions/" + inventory["items"][0]["session_id"]
+    silent = request(local, 200, phone)
+    assert silent["state"] == "stopped"
+    baseline = request(target, 200, phone)
+    assert baseline["device_id"] == desktop["id"] and baseline["count"] == 2
+    assert baseline["id"] == desktop["session_id"]
+    assert set(baseline) == {"id", "device_id", "state", "position", "count", "revision"}
+
+    def status():
+        return json.loads(subprocess.check_output([binary, "ctl", "status"], env=env, timeout=5))
+
+    def control(previous, action, expected=200):
+        return request(target + "/control", expected, phone,
+                       {"revision": previous["revision"], "action": action})
+
+    wrong_owner = target.rsplit("_", 1)[0] + "_00000000-0000-0000-0000-000000000000"
+    request(wrong_owner + "/control", 404, phone, {"revision": baseline["revision"], "action": "play"})
+    control(baseline, "stop", 400)
+    playing = control(baseline, "play")
+    assert playing["state"] == status()["state"] == "playing"
+    first = status()["trackId"]
+    paused = control(playing, "pause")
+    assert paused["state"] == status()["state"] == "paused"
+    assert paused["position"] == playing["position"] == 1
+    assert control(playing, "next", 409)["error"]["code"] == "stale_revision"
+    assert request(target, 200, phone) == paused
+    advanced = control(paused, "next")
+    assert advanced["position"] == status()["index"] == 2
+    control(paused, "next", 409)
+    assert request(target, 200, phone) == advanced
+    assert advanced["state"] == status()["state"] == "playing"
+    assert status()["trackId"] != first
+    assert request(local, 200, phone) == silent
+    subprocess.run([binary, "ctl", "stop"], env=env, check=True, stdout=subprocess.DEVNULL)
+    wait_for(lambda: status()["state"] == "stopped")
+    control(advanced, "play", 409)
+    with closing(sqlite3.connect(next(data.rglob("activity.sqlite")))) as activity:
+        assert activity.execute("SELECT count(*) FROM mobile_receipt").fetchone() == (0,)
+        assert activity.execute("SELECT count(*) FROM scrobble_delivery").fetchone() == (0,)
+    print("Desktop alone played, paused and advanced. Stale commands rejected, no mirrored listens.", flush=True)
     owner.until("Revoke access")
     owner.keys("end", "enter")
     owner.until("Confirm revoke")
     owner.keys("enter")
     owner.until("Paired devices")
     request("queue", 401, other["credential"])
+    control(advanced, "play", 401)
     print("Explicit playback and control grants verified without library access", flush=True)
-
-    def status():
-        return json.loads(subprocess.check_output([binary, "ctl", "status"], env=env, timeout=5))
 
     owner.keys("escape", "char: ")
     wait_for(lambda: status()["state"] == "playing" and status()["position"] > 0)
@@ -277,5 +329,7 @@ def run(root, stack, binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--staramp", default="target/debug/staramp")
+    parser.add_argument("--tls-fixture", type=Path, help="Disposable host.pem and host.key for 127.0.0.1")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="amp-ui-") as temporary, ExitStack() as cleanup:
-        run(Path(temporary), cleanup, parser.parse_args().staramp)
+        run(Path(temporary), cleanup, args.staramp, args.tls_fixture)

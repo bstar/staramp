@@ -63,8 +63,13 @@ class Client(unittest.TestCase):
     def test_documented_examples(self):
         doc = (ROOT / "docs/media-api.md").read_text()
         examples = re.findall(r"```json\n(.*?)\n```", doc, re.DOTALL)
+        occurrence = dict(device_id=SAMPLE["devices"]["device_id"],
+                          occurrence_id="73293c04-d26d-4aec-83b7-f32f413c8576")
+        listen = dict(occurrence, track_id="t_example", started_at=1796000000, listened_ms=90000)
+        receipt = dict(occurrence, event_id="03aa888c-f518-4651-9b9a-0432324a7000")
         self.assertEqual([json.loads(example) for example in examples],
-                         [SAMPLE["pages"][0], SAMPLE["track"], SAMPLE["session"], SAMPLE["seek"]])
+                         [SAMPLE["pages"][0], SAMPLE["track"], SAMPLE["session"],
+                          SAMPLE["seek"], listen, receipt])
         for key, value in SAMPLE["stream"].items():
             self.assertIn(f"{key}: {value}\n", doc)
 

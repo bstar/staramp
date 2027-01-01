@@ -16,6 +16,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
 
 use super::decode::{Decoder, StreamSpec};
+use super::desktop;
 use super::dsp::eq::{EqHandle, EqState};
 use super::dsp::gain::{soft_clip, ReplayGain, RgMode};
 use super::output::{Output, OutputState};
@@ -39,7 +40,8 @@ fn needs_limiting(settings: &super::dsp::eq::EqSettings, scale: f64) -> bool {
     !settings.is_transparent() || scale > 1.0
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PlayState {
     Stopped,
     Playing,
@@ -71,9 +73,9 @@ pub enum Command {
 
 /// A queued storage/transport request stays visible even when an earlier
 /// decoder read prevents the worker from accepting it yet.
-struct QueuedCommand {
-    command: Command,
-    loading: bool,
+enum QueuedCommand {
+    Local(Command, bool),
+    Desktop(desktop::Job),
 }
 
 impl Command {
@@ -347,13 +349,28 @@ impl Player {
         if loading {
             self.state.pending_loads.fetch_add(1, Ordering::AcqRel);
         }
-        if let Err(error) = self.cmds.try_send(QueuedCommand { command, loading }) {
+        if let Err(error) = self.cmds.try_send(QueuedCommand::Local(command, loading)) {
             if loading {
                 self.state.pending_loads.fetch_sub(1, Ordering::AcqRel);
             }
             anyhow::bail!("playback command unavailable: {error}");
         }
         Ok(())
+    }
+
+    pub fn desktop(&self, request: desktop::Request) -> desktop::Reply {
+        let (reply, answer) = bounded(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        self.cmds
+            .try_send(QueuedCommand::Desktop(desktop::Job {
+                request,
+                deadline,
+                reply,
+            }))
+            .map_err(|_| desktop::Error::Unavailable)?;
+        answer
+            .recv_deadline(deadline)
+            .unwrap_or(Err(desktop::Error::Unavailable))
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -424,10 +441,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.cmds.send(QueuedCommand {
-            command: Command::Quit,
-            loading: false,
-        });
+        let _ = self.cmds.send(QueuedCommand::Local(Command::Quit, false));
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
@@ -695,10 +709,45 @@ fn run(
     let mut scratch: Vec<f64> = Vec::new();
     let mut crossfade_scratch: Vec<f64> = Vec::new();
 
+    let mut desktop = desktop::Session::new();
     loop {
         // Drain commands first: responsiveness beats a full ring.
         while let Ok(queued) = rx.try_recv() {
-            match queued.command {
+            let mut checked_queue = None;
+            let mut response = None;
+            let (command, loading) = match queued {
+                QueuedCommand::Local(command, loading) => (command, loading),
+                QueuedCommand::Desktop(job) => {
+                    let q = queue.lock().unwrap();
+                    if job.deadline <= std::time::Instant::now()
+                        || super::relay::enabled()
+                        || vfs.is_remote()
+                    {
+                        let _ = job.reply.send(Err(desktop::Error::Unavailable));
+                        continue;
+                    }
+                    match desktop.resolve(job.request, &q, &state) {
+                        Ok(None) => {
+                            let _ = job.reply.send(Ok(desktop.snapshot(&q, &state)));
+                            continue;
+                        }
+                        Err(error) => {
+                            let _ = job.reply.send(Err(error));
+                            continue;
+                        }
+                        Ok(Some(command)) => {
+                            // No queue edit can slip between validation and selection.
+                            if matches!(command, Command::PlayIndex(_) | Command::Next) {
+                                checked_queue = Some(q);
+                            }
+                            response = Some(job.reply);
+                            (command, false)
+                        }
+                    }
+                }
+            };
+            desktop.invalidate();
+            match command {
                 Command::Quit => return,
                 Command::Stop => {
                     album_preload = None;
@@ -801,7 +850,9 @@ fn run(
                     album_preload = None;
                     fade = Crossfade::Idle;
                     let track = {
-                        let mut q = queue.lock().unwrap();
+                        let mut q = checked_queue
+                            .take()
+                            .unwrap_or_else(|| queue.lock().unwrap());
                         q.jump_to(i)
                             .and_then(|_| q.current().map(|t| (t.uri.clone(), t.rg)))
                     };
@@ -827,7 +878,9 @@ fn run(
                     album_preload = None;
                     fade = Crossfade::Idle;
                     let track = {
-                        let mut q = queue.lock().unwrap();
+                        let mut q = checked_queue
+                            .take()
+                            .unwrap_or_else(|| queue.lock().unwrap());
                         q.next()
                             .and_then(|_| q.current().map(|t| (t.uri.clone(), t.rg)))
                     };
@@ -887,7 +940,7 @@ fn run(
                     let paused = state.paused.load(Ordering::Relaxed);
                     super::relay::set_enabled(enabled);
                     if !state.playing.load(Ordering::Relaxed) {
-                        if queued.loading {
+                        if loading {
                             state.pending_loads.fetch_sub(1, Ordering::AcqRel);
                         }
                         continue;
@@ -986,7 +1039,10 @@ fn run(
                     }
                 }
             }
-            if queued.loading {
+            if let Some(reply) = response {
+                let _ = reply.send(Ok(desktop.snapshot(&queue.lock().unwrap(), &state)));
+            }
+            if loading {
                 state.pending_loads.fetch_sub(1, Ordering::AcqRel);
             }
         }
@@ -2271,7 +2327,10 @@ mod tests {
             "failed send must retain the accepted request"
         );
         assert_eq!(player.state.pending_loads.load(Ordering::Acquire), 1);
-        assert!(matches!(rx.recv().unwrap().command, Command::Resume));
+        assert!(matches!(
+            rx.recv().unwrap(),
+            QueuedCommand::Local(Command::Resume, true)
+        ));
     }
 
     #[test]

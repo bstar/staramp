@@ -345,7 +345,31 @@ Poll `GET /sessions/s_A9v` for the latest snapshot. Each player owns its
 queue, zero-based index, playhead, state and integer volume percentage.
 Use the session ID from `GET /devices`. Each paired device with `playback`
 gets one in-memory session. Restarting the server discards queues and issues
-fresh session IDs. The desktop and SSH players remain separate.
+fresh session IDs. These paired sessions are separate from desktop playback.
+
+#### Desktop transport
+
+With `remote-control`, the live host also returns an optional top-level
+`desktop` object in `GET /devices` when the local desktop playback owner is
+available. It has `id` (a UUID for this owner), `name` and `session_id`.
+Show the name and paired HTTPS origin before enabling commands. Never
+infer the desktop from a paired device name or fall back to another player.
+
+Use `GET /sessions/{session_id}` for this target. Its compact response
+contains `id` (the session ID), `device_id` (the desktop UUID), positive
+`revision`, `state` (playing, paused or stopped), one-based queue `position`
+(zero if empty) and track `count`. The desktop keeps its queue and history.
+Only `play`, `pause` and `next` are valid actions for this target. Send the
+action and observed revision to `POST /sessions/{session_id}/control`.
+The worker applies desktop transport semantics and returns the updated
+snapshot. No stream, queue replacement or listen submission is necessary.
+
+On 409, read that same target and show its current state before accepting
+another command. Never automatically replay Next. A host or owner restart
+invalidates the session. Rediscover the desktop and verify the target again.
+Disconnected, remote-library and relayed players are unavailable.
+
+#### Paired player transport
 
 Live sessions start stopped at revision 1 with an empty queue, index and
 position zero and volume 60. Load a track before playing, pausing or seeking.

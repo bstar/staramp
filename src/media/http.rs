@@ -13,6 +13,7 @@ use super::catalog::Host;
 use super::devices::{Grant, Registry};
 use super::session;
 use super::Connection;
+use crate::audio::desktop;
 
 pub(super) struct Access {
     registry: Mutex<Registry>,
@@ -66,8 +67,18 @@ impl Access {
                         .map(|d| d.listing(&self.instance)),
                 );
             }
-            return Ok(AccessTo::Devices(json!({"device_id":caller.id,
-                "permissions":caller.permissions, "items":items})));
+            drop(registry);
+            let mut result =
+                json!({"device_id":caller.id, "permissions":caller.permissions, "items":items});
+            if remote {
+                if let Ok(Ok(player)) = crate::ipc::desktop_session(desktop::Request::Observe) {
+                    result["desktop"] = json!({
+                        "id":player.device_id, "name":"star/AMP Desktop",
+                        "session_id":format!("d_{}_{}", self.instance, player.device_id)
+                    });
+                }
+            }
+            return Ok(AccessTo::Devices(result));
         }
         if path == "/v1/listens" && method == Method::POST {
             return can_play
@@ -90,6 +101,19 @@ impl Access {
             };
             if session.is_empty() || session.contains('/') {
                 return Err(MISSING);
+            }
+            if let Some(target) = session.strip_prefix("d_") {
+                if !remote {
+                    return Err(FORBIDDEN);
+                }
+                let (instance, owner) = target.split_once('_').ok_or(MISSING)?;
+                if instance != self.instance || uuid::Uuid::parse_str(owner).is_err() {
+                    return Err(MISSING);
+                }
+                return Ok(AccessTo::Desktop {
+                    owner: owner.to_owned(),
+                    id: session.to_owned(),
+                });
             }
             let owner = if caller.session(&self.instance).as_deref() == Some(session) {
                 caller.id
@@ -123,6 +147,7 @@ enum AccessTo {
     Queue(String),
     Listen(String),
     Stream,
+    Desktop { owner: String, id: String },
     Session { owner: String, id: String },
 }
 
@@ -252,6 +277,30 @@ async fn dispatch(
             return Err(INVALID);
         }
         if let AccessTo::Devices(result) = access {
+            return Ok(json_response(200, result));
+        }
+        if let AccessTo::Desktop { owner, id } = access {
+            let request = if parts.method == Method::POST {
+                desktop::Request::Apply {
+                    owner: owner.clone(),
+                    control: serde_json::from_slice(&payload?).map_err(|_| BAD_CONTROL)?,
+                }
+            } else {
+                desktop::Request::Observe
+            };
+            let snapshot = crate::ipc::desktop_session(request)
+                .map_err(|_| UNAVAILABLE)?
+                .map_err(|error| match error {
+                    desktop::Error::Missing => MISSING,
+                    desktop::Error::Stale => (409, "stale_revision"),
+                    desktop::Error::Invalid => BAD_CONTROL,
+                    desktop::Error::Unavailable => UNAVAILABLE,
+                })?;
+            if snapshot.device_id != owner {
+                return Err(MISSING);
+            }
+            let mut result = json!(snapshot);
+            result["id"] = json!(id);
             return Ok(json_response(200, result));
         }
         if let AccessTo::Listen(owner) = access {

@@ -382,6 +382,19 @@ fn handle_with_activity(
     let rest = (!rest.is_empty()).then_some(rest);
 
     match cmd {
+        "desktop-session" => {
+            // Never route a media grant to an owner using a different data directory.
+            let Ok((directory, request)) = serde_json::from_str::<(
+                PathBuf,
+                crate::audio::desktop::Request,
+            )>(rest.unwrap_or_default()) else {
+                return "error: invalid desktop request".into();
+            };
+            if crate::paths::data_dir().ok().as_ref() != Some(&directory) {
+                return "error: different desktop".into();
+            }
+            serde_json::to_string(&player.desktop(request)).unwrap()
+        }
         "audio-route" => {
             let Some(token) = parts
                 .next()
@@ -1191,6 +1204,23 @@ fn serve(
             break;
         }
     }
+}
+
+/// Send a typed request only. Never forward client text to the IPC parser.
+pub fn desktop_session(
+    request: crate::audio::desktop::Request,
+) -> Result<crate::audio::desktop::Reply> {
+    let mut stream = connect(&socket_path()?)?;
+    #[cfg(target_os = "linux")]
+    anyhow::ensure!(peer::is_own_uid(&stream), "unexpected playback owner");
+    let limit = Some(std::time::Duration::from_secs(4));
+    stream.set_read_timeout(limit)?;
+    stream.set_write_timeout(limit)?;
+    let payload = serde_json::to_string(&(crate::paths::data_dir()?, request))?;
+    writeln!(stream, "desktop-session {payload}")?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    Ok(serde_json::from_str(&reply)?)
 }
 
 /// Send one command to a running instance.

@@ -8,7 +8,8 @@ use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 
 use super::player::{Command, PlayState, PlayerState};
-use crate::playlist::queue::Queue;
+use crate::activity::{Control as Activity, ListenClock};
+use crate::playlist::queue::{Queue, QueueItem};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,7 +29,40 @@ pub struct Control {
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Observe,
+    Handoff(Box<Transfer>),
     Apply { owner: String, control: Control },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Transfer {
+    pub owner: String,
+    pub device: String,
+    pub revision: u64,
+    pub operation: String,
+    pub action: Move,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Move {
+    Preview,
+    Take,
+    Give {
+        tracks: Vec<QueueItem>,
+        index: usize,
+        position_ms: u64,
+        playing: bool,
+        clock: ListenClock,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Handoff {
+    // Only the local IPC response contains URIs. HTTP maps these back to catalog IDs.
+    pub queue: Vec<String>,
+    pub index: usize,
+    pub position_ms: u64,
+    pub playing: bool,
+    pub clock: Option<ListenClock>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -39,8 +73,10 @@ pub enum Error {
     Unavailable,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
     pub device_id: String,
     pub revision: u64,
     pub state: PlayState,
@@ -51,12 +87,15 @@ pub struct Snapshot {
 pub type Reply = Result<Snapshot, Error>;
 
 pub struct Job {
+    pub activity: Option<Activity>,
     pub request: Request,
     pub deadline: Instant,
     pub reply: Sender<Reply>,
 }
 
 pub struct Session {
+    // Replay an acknowledgement without re-seeking, releasing or earning credit twice.
+    receipts: std::collections::VecDeque<(String, String, blake3::Hash, Snapshot)>,
     id: String,
     revision: u64,
     observed: Option<(u64, u64, PlayState)>,
@@ -65,6 +104,7 @@ pub struct Session {
 impl Session {
     pub fn new() -> Self {
         Self {
+            receipts: Default::default(),
             id: uuid::Uuid::new_v4().to_string(),
             revision: 0,
             observed: None,
@@ -86,6 +126,7 @@ impl Session {
             self.observed = Some(key);
         }
         Snapshot {
+            handoff: None,
             device_id: self.id.clone(),
             revision: self.revision,
             state: key.2,
@@ -96,6 +137,90 @@ impl Session {
             },
             count: queue.len(),
         }
+    }
+
+    /// Called on the decode thread with the queue locked. Each operation
+    /// checks the same revision as transport controls, before touching audio.
+    pub fn handoff(
+        &mut self,
+        transfer: Transfer,
+        queue: &mut Queue,
+        state: &PlayerState,
+        apply: impl FnOnce(Move) -> Result<Option<ListenClock>, Error>,
+    ) -> Reply {
+        if transfer.owner != self.id {
+            return Err(Error::Missing);
+        }
+        let hash = blake3::hash(&serde_json::to_vec(&transfer).map_err(|_| Error::Invalid)?);
+        if let Some((_, _, original, reply)) = self
+            .receipts
+            .iter()
+            .find(|(device, id, _, _)| device == &transfer.device && id == &transfer.operation)
+        {
+            return if *original == hash {
+                Ok(reply.clone())
+            } else {
+                Err(Error::Stale)
+            };
+        }
+        let mut snap = self.snapshot(queue, state);
+        if snap.revision != transfer.revision {
+            return Err(Error::Stale);
+        }
+        let index = queue.view_cursor();
+        let playing = snap.state == PlayState::Playing;
+        let position_ms = (state.position_secs() * 1000.0) as u64;
+        match transfer.action {
+            Move::Give {
+                ref tracks, index, ..
+            } => {
+                if snap.state != PlayState::Stopped || index >= tracks.len() {
+                    return Err(Error::Invalid);
+                }
+                let items = tracks.clone();
+                apply(transfer.action)?;
+                queue.set_tracks(items);
+                queue.set_journey_order((0..queue.len()).collect());
+                queue.jump_to(index);
+                self.invalidate();
+                snap = self.snapshot(queue, state);
+            }
+            action => {
+                if snap.state == PlayState::Stopped
+                    || queue.current().is_none()
+                    || queue.len() > 256
+                    || queue.play_next_len() != 0
+                {
+                    return Err(Error::Invalid);
+                }
+                let mut handoff = Handoff {
+                    queue: Vec::new(),
+                    index,
+                    position_ms,
+                    playing,
+                    clock: None,
+                };
+                if matches!(action, Move::Preview) {
+                    handoff.queue = queue
+                        .view()
+                        .iter()
+                        .map(|i| queue.tracks()[*i].uri.to_string())
+                        .collect();
+                    snap.handoff = Some(handoff);
+                    return Ok(snap);
+                }
+                handoff.clock = apply(action)?;
+                self.invalidate();
+                snap = self.snapshot(queue, state);
+                snap.handoff = Some(handoff);
+            }
+        }
+        if self.receipts.len() >= 64 {
+            self.receipts.pop_front();
+        }
+        self.receipts
+            .push_back((transfer.device, transfer.operation, hash, snap.clone()));
+        Ok(snap)
     }
 
     pub fn resolve(

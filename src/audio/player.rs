@@ -358,11 +358,16 @@ impl Player {
         Ok(())
     }
 
-    pub fn desktop(&self, request: desktop::Request) -> desktop::Reply {
+    pub fn desktop(
+        &self,
+        request: desktop::Request,
+        activity: Option<crate::activity::Control>,
+    ) -> desktop::Reply {
         let (reply, answer) = bounded(1);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         self.cmds
             .try_send(QueuedCommand::Desktop(desktop::Job {
+                activity,
                 request,
                 deadline,
                 reply,
@@ -718,12 +723,92 @@ fn run(
             let (command, loading) = match queued {
                 QueuedCommand::Local(command, loading) => (command, loading),
                 QueuedCommand::Desktop(job) => {
-                    let q = queue.lock().unwrap();
+                    let mut q = queue.lock().unwrap();
                     if job.deadline <= std::time::Instant::now()
                         || super::relay::enabled()
                         || vfs.is_remote()
                     {
                         let _ = job.reply.send(Err(desktop::Error::Unavailable));
+                        continue;
+                    }
+                    if let desktop::Request::Handoff(transfer) = job.request {
+                        use desktop::{Error, Move};
+                        let result = desktop.handoff(*transfer, &mut q, &state, |action| {
+                            let activity = job.activity.as_ref().ok_or(Error::Unavailable)?;
+                            match action {
+                                Move::Preview => unreachable!(),
+                                Move::Take => {
+                                    let clock = activity
+                                        .release(state.track_revision.load(Ordering::Relaxed))
+                                        .ok_or(Error::Unavailable)?;
+                                    album_preload = None;
+                                    fade = Crossfade::Idle;
+                                    decoder = None;
+                                    stream = None;
+                                    state.playing.store(false, Ordering::Relaxed);
+                                    state.paused.store(false, Ordering::Relaxed);
+                                    state.position_frames.store(0, Ordering::Relaxed);
+                                    state.buffered_frames.store(0, Ordering::Relaxed);
+                                    Ok(Some(clock))
+                                }
+                                Move::Give {
+                                    tracks,
+                                    index: selected,
+                                    position_ms,
+                                    playing,
+                                    clock,
+                                } => {
+                                    let item = &tracks[selected];
+                                    // The fresh output starts muted until the first decode. Never
+                                    // acknowledge or publish this queue until seek and adoption succeed.
+                                    album_preload = None;
+                                    fade = Crossfade::Idle;
+                                    stream = None;
+                                    decoder = None;
+                                    rg_scalar = level(&item.rg);
+                                    open_track(
+                                        &vfs,
+                                        index.as_ref(),
+                                        &item.uri,
+                                        &mut decoder,
+                                        &mut stream,
+                                        &state,
+                                        &eq,
+                                        &mut eq_state,
+                                        &tap,
+                                        &mut cue,
+                                        &mut backing,
+                                        fixed_rate,
+                                    );
+                                    let landed = decoder.as_mut().and_then(|d| {
+                                        let rate = d.spec().sample_rate as u64;
+                                        let wanted = position_ms * rate / 1000;
+                                        if wanted == 0 {
+                                            return Some(0);
+                                        }
+                                        d.seek(wanted)
+                                            .ok()
+                                            .filter(|f| f.abs_diff(wanted) <= rate * 2)
+                                    });
+                                    let Some(frame) = landed.filter(|_| {
+                                        activity.adopt(
+                                            state.track_revision.load(Ordering::Relaxed),
+                                            clock,
+                                        )
+                                    }) else {
+                                        decoder = None;
+                                        stream = None;
+                                        state.playing.store(false, Ordering::Relaxed);
+                                        state.paused.store(false, Ordering::Relaxed);
+                                        return Err(Error::Invalid);
+                                    };
+                                    state.position_frames.store(frame, Ordering::Relaxed);
+                                    state.paused.store(!playing, Ordering::Relaxed);
+                                    Ok(None)
+                                }
+                            }
+                        });
+                        let _ = job.reply.send(result);
                         continue;
                     }
                     match desktop.resolve(job.request, &q, &state) {

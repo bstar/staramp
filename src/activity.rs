@@ -665,7 +665,20 @@ pub struct Snapshot {
     pub pending: i64,
 }
 
+/// A handoff continues an attempt, including its existing qualification.
+/// Position is deliberately independent of time actually heard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListenClock {
+    pub occurrence_id: String,
+    pub started_at: i64,
+    pub listened_ms: i64,
+    pub credited: bool,
+}
+
 enum Message {
+    Adopt(u64, ListenClock),
+    Release(u64, Sender<ListenClock>),
     Observe {
         owner: bool,
         revision: u64,
@@ -692,6 +705,17 @@ pub struct Control {
 }
 
 impl Control {
+    pub(crate) fn adopt(&self, revision: u64, clock: ListenClock) -> bool {
+        self.tx.send(Message::Adopt(revision, clock)).is_ok()
+    }
+
+    pub(crate) fn release(&self, revision: u64) -> Option<ListenClock> {
+        // Rendezvous: a timeout cannot leave an unclaimed transfer in flight.
+        let (tx, rx) = crossbeam_channel::bounded(0);
+        self.tx.send(Message::Release(revision, tx)).ok()?;
+        rx.recv_timeout(Duration::from_millis(750)).ok()
+    }
+
     pub fn manual_end(&self) {
         let _ = self.tx.send(Message::ManualEnd {
             suppress_revision: true,
@@ -828,6 +852,8 @@ impl Drop for Handle {
 }
 
 struct Active {
+    started_at: i64,
+    occurrence_id: String,
     id: i64,
     revision: u64,
     item: QueueItem,
@@ -875,9 +901,35 @@ fn run_with(
     let mut owns_playback = false;
     let mut active: Option<Active> = None;
     let mut suppressed_revision: Option<u64> = None;
+    let mut inherited: Option<(u64, ListenClock)> = None;
     let mut stop = false;
     while !stop {
         match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(Message::Adopt(revision, clock)) => {
+                inherited = Some((revision, clock));
+            }
+            Ok(Message::Release(revision, reply)) => {
+                if let Some((_, clock)) = inherited.as_ref().filter(|(rev, _)| *rev == revision) {
+                    if reply.send(clock.clone()).is_ok() {
+                        inherited = None;
+                        suppressed_revision = Some(revision);
+                    }
+                } else if active.as_ref().is_some_and(|a| a.revision == revision) {
+                    accrue(active.as_mut(), Instant::now());
+                    qualify(&store, active.as_mut(), enabled);
+                    let a = active.as_ref().unwrap();
+                    let clock = ListenClock {
+                        occurrence_id: a.occurrence_id.clone(),
+                        started_at: a.started_at,
+                        listened_ms: a.listened_ms,
+                        credited: a.local_play,
+                    };
+                    if reply.send(clock).is_ok() {
+                        suppressed_revision = Some(revision);
+                        finish_active(&store, &mut active, "interrupted", false, enabled);
+                    }
+                }
+            }
             Ok(Message::Observe {
                 owner,
                 revision,
@@ -904,18 +956,44 @@ fn run_with(
                     if changed {
                         finish_active(&store, &mut active, "played", true, enabled);
                     }
-                    if active.is_none() && state != PlayState::Stopped && !suppress_start {
+                    // A credited occurrence already has a history row and delivery
+                    // owner. Keep its clock for a return trip without inserting another.
+                    if inherited.as_ref().is_some_and(|(rev, _)| {
+                        *rev < revision || (*rev == revision && state == PlayState::Stopped)
+                    }) {
+                        inherited = None;
+                    }
+                    let seed = inherited
+                        .as_ref()
+                        .filter(|(rev, _)| *rev == revision)
+                        .map(|(_, c)| c);
+                    if active.is_none()
+                        && state != PlayState::Stopped
+                        && !suppress_start
+                        && !seed.is_some_and(|c| c.credited)
+                    {
                         if let Some(item) = item {
                             let item = *item;
                             let duration_ms =
                                 (duration > 0.0).then_some((duration * 1000.0) as i64);
-                            match store.start(&item, duration_ms, crate::library::db::now_secs()) {
+                            let started_at =
+                                seed.map_or_else(crate::library::db::now_secs, |c| c.started_at);
+                            match store.start(&item, duration_ms, started_at) {
                                 Ok(id) => {
+                                    let clock = seed.cloned();
+                                    if clock.is_some() {
+                                        inherited = None;
+                                    }
                                     active = Some(Active {
+                                        started_at,
+                                        occurrence_id: clock
+                                            .as_ref()
+                                            .map(|c| c.occurrence_id.clone())
+                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                                         id,
                                         revision,
                                         item,
-                                        listened_ms: 0,
+                                        listened_ms: clock.map_or(0, |c| c.listened_ms),
                                         duration_ms,
                                         last: at,
                                         state,

@@ -369,6 +369,35 @@ another command. Never automatically replay Next. A host or owner restart
 invalidates the session. Rediscover the desktop and verify the target again.
 Disconnected, remote-library and relayed players are unavailable.
 
+#### Move playback
+
+The live desktop accepts `POST /sessions/{session_id}/handoff` with all
+three grants. Send a lowercase UUID in `operation`, the observed desktop
+`revision` and an `action` object. Use a new operation per step. Retry an
+uncertain step with the identical request. The desktop retains the last
+64 acknowledgements in memory for this playback worker, scoped by device.
+A different request reusing an operation ID fails with 409. Rediscover
+the target after a restart.
+
+- `{"type":"preview"}` reads the displayed queue of up to 256 catalog IDs
+  and its zero-based index in `handoff`. Duplicate entries stay in order.
+  A pending Play Next override, an unindexed track or a stopped desktop
+  prevents this move. The phone prepares the chosen stream silently.
+- `{"type":"take"}` acknowledges phone readiness at the same revision.
+  The desktop releases playback and returns the final index, position
+  in milliseconds (`position_ms`), `playing` flag and `clock`. The phone
+  seeks before resuming. If preparation fails the desktop keeps playing.
+- `give` moves to a stopped desktop. Pause the phone and include `queue`,
+  `index`, `position_ms`, `playing` and `clock` inside the action. The host
+  resolves every ID locally, opens the track and checks the seek before
+  acknowledging. Retire the phone queue only on success. On an uncertain
+  reply keep the phone silent and retry the same operation.
+
+The clock carries `occurrence_id`, Unix seconds in `started_at`,
+`listened_ms` and `credited`. A credited attempt keeps its original delivery
+owner. Pending mobile receipts stay on the phone. An uncredited attempt
+continues from the time heard, independent of its seek position.
+
 #### Paired player transport
 
 Live sessions start stopped at revision 1 with an empty queue, index and

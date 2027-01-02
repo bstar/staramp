@@ -393,7 +393,7 @@ fn handle_with_activity(
             if crate::paths::data_dir().ok().as_ref() != Some(&directory) {
                 return "error: different desktop".into();
             }
-            serde_json::to_string(&player.desktop(request)).unwrap()
+            serde_json::to_string(&player.desktop(request, activity.cloned())).unwrap()
         }
         "audio-route" => {
             let Some(token) = parts

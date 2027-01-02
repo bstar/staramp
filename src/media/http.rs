@@ -96,11 +96,23 @@ impl Access {
         if let Some(target) = path.strip_prefix("/v1/sessions/") {
             let session = match *method {
                 Method::GET => target,
-                Method::POST => target.strip_suffix("/control").ok_or(MISSING)?,
+                Method::POST => target
+                    .strip_suffix("/control")
+                    .or_else(|| target.strip_suffix("/handoff"))
+                    .ok_or(MISSING)?,
                 _ => return Err(MISSING),
             };
             if session.is_empty() || session.contains('/') {
                 return Err(MISSING);
+            }
+            let handoff = path.ends_with("/handoff");
+            if handoff
+                && (!can_play
+                    || !remote
+                    || !caller.allows(Grant::Library)
+                    || !session.starts_with("d_"))
+            {
+                return Err(FORBIDDEN);
             }
             if let Some(target) = session.strip_prefix("d_") {
                 if !remote {
@@ -111,6 +123,7 @@ impl Access {
                     return Err(MISSING);
                 }
                 return Ok(AccessTo::Desktop {
+                    handoff: handoff.then_some(caller.id),
                     owner: owner.to_owned(),
                     id: session.to_owned(),
                 });
@@ -147,14 +160,108 @@ enum AccessTo {
     Queue(String),
     Listen(String),
     Stream,
-    Desktop { owner: String, id: String },
-    Session { owner: String, id: String },
+    Desktop {
+        owner: String,
+        id: String,
+        handoff: Option<String>,
+    },
+    Session {
+        owner: String,
+        id: String,
+    },
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pair {
     code: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transfer {
+    operation: String,
+    revision: u64,
+    action: Direction,
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Direction {
+    Preview,
+    Take,
+    Give {
+        queue: Vec<String>,
+        index: usize,
+        position_ms: u64,
+        playing: bool,
+        clock: crate::activity::ListenClock,
+    },
+}
+
+fn resolve_transfer(
+    device: String,
+    owner: String,
+    data: &[u8],
+    catalog: &super::catalog::Catalog,
+) -> Result<desktop::Request, Failure> {
+    let transfer: Transfer = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    let valid =
+        |id: &str| uuid::Uuid::parse_str(id).is_ok_and(|v| !v.is_nil() && v.to_string() == id);
+    if !valid(&transfer.operation) || transfer.revision == 0 {
+        return Err(INVALID);
+    }
+    let action = match transfer.action {
+        Direction::Preview => desktop::Move::Preview,
+        Direction::Take => desktop::Move::Take,
+        Direction::Give {
+            queue,
+            index,
+            position_ms,
+            playing,
+            clock,
+        } => {
+            let duration = queue
+                .get(index)
+                .and_then(|id| catalog.tracks.get(id))
+                .and_then(|t| t.duration_ms)
+                .ok_or(INVALID)?;
+            let now = crate::library::db::now_secs();
+            if queue.len() > 256
+                || duration <= 0
+                || position_ms >= duration as u64
+                || !valid(&clock.occurrence_id)
+                || !(1..=now).contains(&clock.started_at)
+                || !(0..=duration).contains(&clock.listened_ms)
+                || clock.listened_ms > (now - clock.started_at + 1) * 1000
+            {
+                return Err(INVALID);
+            }
+            let tracks = queue
+                .iter()
+                .map(|id| {
+                    catalog
+                        .tracks
+                        .get(id)
+                        .map(|t| t.item.clone())
+                        .ok_or(MISSING)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            desktop::Move::Give {
+                tracks,
+                index,
+                position_ms,
+                playing,
+                clock,
+            }
+        }
+    };
+    Ok(desktop::Request::Handoff(Box::new(desktop::Transfer {
+        owner,
+        device,
+        operation: transfer.operation,
+        revision: transfer.revision,
+        action,
+    })))
 }
 
 type Reply = Response<Either<Full<Bytes>, stream::Body>>;
@@ -225,7 +332,7 @@ async fn dispatch(
     };
     let control = parts.method == Method::POST
         && path.starts_with("/v1/sessions/")
-        && path.ends_with("/control");
+        && (path.ends_with("/control") || path.ends_with("/handoff"));
     let payload = if pairing
         || control
         || (parts.method == Method::POST && path == "/v1/listens")
@@ -279,8 +386,18 @@ async fn dispatch(
         if let AccessTo::Devices(result) = access {
             return Ok(json_response(200, result));
         }
-        if let AccessTo::Desktop { owner, id } = access {
-            let request = if parts.method == Method::POST {
+        if let AccessTo::Desktop { owner, id, handoff } = access {
+            let mut catalog = None;
+            let request = if let Some(device) = handoff {
+                let current = host
+                    .lock()
+                    .map_err(|_| UNAVAILABLE)?
+                    .snapshot()
+                    .map_err(|_| UNAVAILABLE)?;
+                let task = resolve_transfer(device, owner.clone(), &payload?, &current)?;
+                catalog = Some(current);
+                task
+            } else if parts.method == Method::POST {
                 desktop::Request::Apply {
                     owner: owner.clone(),
                     control: serde_json::from_slice(&payload?).map_err(|_| BAD_CONTROL)?,
@@ -288,7 +405,7 @@ async fn dispatch(
             } else {
                 desktop::Request::Observe
             };
-            let snapshot = crate::ipc::desktop_session(request)
+            let mut snapshot = crate::ipc::desktop_session(request)
                 .map_err(|_| UNAVAILABLE)?
                 .map_err(|error| match error {
                     desktop::Error::Missing => MISSING,
@@ -298,6 +415,19 @@ async fn dispatch(
                 })?;
             if snapshot.device_id != owner {
                 return Err(MISSING);
+            }
+            if let Some(data) = &mut snapshot.handoff {
+                let catalog = catalog.ok_or(UNAVAILABLE)?;
+                if !data.queue.is_empty() {
+                    let ids: std::collections::HashMap<_, _> = catalog
+                        .tracks
+                        .iter()
+                        .map(|(id, t)| (t.item.uri.to_string(), id))
+                        .collect();
+                    for uri in &mut data.queue {
+                        *uri = (*ids.get(uri).ok_or(MISSING)?).clone();
+                    }
+                }
             }
             let mut result = json!(snapshot);
             result["id"] = json!(id);

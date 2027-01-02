@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+import uuid
 
 
 def wait_for(probe):
@@ -242,6 +243,7 @@ def run(root, stack, binary, tls=None):
     desktop = inventory["desktop"]
     assert desktop["name"] and desktop["id"] != inventory["device_id"]
     target = "sessions/" + desktop["session_id"]
+    request(target + "/handoff", 403, phone, {})
     local = "sessions/" + inventory["items"][0]["session_id"]
     silent = request(local, 200, phone)
     assert silent["state"] == "stopped"
@@ -290,6 +292,71 @@ def run(root, stack, binary, tls=None):
     request("queue", 401, other["credential"])
     control(advanced, "play", 401)
     print("Explicit playback and control grants verified without library access", flush=True)
+
+    owner.choose(4)
+    owner.choose(5)
+    grant = request("pair", 200, body={"code": owner.invite()})
+    mobile = grant["credential"]
+    remote = request("devices", 200, mobile)["desktop"]
+    route = "sessions/" + remote["session_id"]
+
+    def transfer(snapshot, kind, **params):
+        data = dict(operation=str(uuid.uuid4()), revision=snapshot["revision"],
+                    action=dict(type=kind, **params))
+        result = request(route + "/handoff", 200, mobile, data)
+        if kind != "preview":
+            # Drop the first acknowledgement, and repeat the identical operation.
+            assert request(route + "/handoff", 200, mobile, data) == result
+            assert request(route, 200, mobile)["revision"] == result["revision"]
+        return result
+
+    def credit():
+        with closing(sqlite3.connect(next(data.rglob("activity.sqlite")))) as activity:
+            return activity.execute("SELECT coalesce(sum(play_count),0) FROM track_stat").fetchone()[0]
+
+    before_credit = credit()
+    album = request("albums/" + albums[0]["id"], 200, mobile)
+    tracks = album["track_ids"] + album["track_ids"][:1]
+    clock = dict(started_at=int(time.time()) - 255, listened_ms=21000, credited=False,
+                 occurrence_id=str(uuid.uuid4()))
+    current = request(route, 200, mobile)
+    invalid = dict(type="give", queue=tracks, index=len(tracks), playing=True, position_ms=3000, clock=clock)
+    command = dict(operation=str(uuid.uuid4()), revision=current["revision"], action=invalid)
+    request(route + "/handoff", 400, mobile, command)
+    assert request(route, 200, mobile) == current
+    for round_trip in range(3):
+        playing = round_trip == 1
+        if playing:
+            clock["listened_ms"] = 239900
+        saved = dict(queue=tracks, index=2, playing=playing, position_ms=37500, clock=clock)
+        previous = current
+        current = transfer(current, "give", **saved)
+        stale = dict(operation=str(uuid.uuid4()), revision=previous["revision"], action={"type":"take"})
+        request(route + "/handoff", 409, mobile, stale)
+        assert request(route, 200, mobile) == current
+        assert current["position"] == 3
+        if playing:
+            wait_for(lambda: credit() == before_credit + 1)
+        else:
+            assert abs(status()["position"] - 37.5) < 2, status()
+        preview = transfer(current, "preview")["handoff"]
+        assert preview["queue"] == tracks and preview["index"] == 2
+        time.sleep(.35)
+        current = transfer(current, "take")
+        assert current["state"] == status()["state"] == "stopped"
+        receipt = current["handoff"]
+        assert receipt["playing"] == playing
+        assert receipt["clock"]["occurrence_id"] == clock["occurrence_id"]
+        assert receipt["clock"]["listened_ms"] >= clock["listened_ms"]
+        assert receipt["clock"]["credited"] == (round_trip >= 1)
+        clock = receipt["clock"]
+        assert credit() == before_credit + int(round_trip >= 1)
+    print("PASS transfers before and after qualification, lost acknowledgements and one play", flush=True)
+    owner.until("Revoke access")
+    owner.keys("end", "enter")
+    owner.until("Confirm revoke")
+    owner.keys("enter")
+    owner.until("Paired devices")
 
     owner.keys("escape", "char: ")
     wait_for(lambda: status()["state"] == "playing" and status()["position"] > 0)

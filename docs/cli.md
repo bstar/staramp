@@ -69,7 +69,8 @@ staramp analyze --status                    # sonic-index coverage
 staramp analyze --all                       # analyze everything pending
 staramp scrobble auth lastfm                # store a provider's credentials
 staramp scrobble auth starlisten            # check device access, leave enable switch unchanged
-staramp scrobble status                     # providers and per-provider queue counts
+staramp scrobble test starlisten            # verify the saved device without changing anything
+staramp scrobble status                     # saved server, provider switches and queue counts
 staramp scrobble snapshot                   # JSON provider state and recent local listens
 staramp scrobble logout lastfm              # forget them and disable it
 ```

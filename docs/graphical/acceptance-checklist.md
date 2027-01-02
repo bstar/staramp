@@ -149,4 +149,5 @@ Embed applicability is defined separately in the matrix, not by this standalone 
 - [ ] `AuthLastfm` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `AuthListenbrainz` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `AuthStarlisten` — faithful / experimental / keyboard / mouse / state preservation
+- [ ] `TestStarlisten` — faithful / experimental / keyboard / mouse / state preservation
 - [ ] `DiscordPresence` — faithful / experimental / keyboard / mouse / state preservation

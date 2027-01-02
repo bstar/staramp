@@ -61,6 +61,13 @@ a path, then paste the device token at the masked prompt. The player checks
 write access before saving the server, device identity and token together in
 `credentials.toml`. Connecting leaves the enable switch unchanged.
 
+To check the saved connection, choose **test str/LISTEN** in Activity
+settings or run `staramp scrobble test starlisten`. This works with submissions
+off. It checks write access and confirms that the server still recognizes
+the saved account and device. It sends no listens and leaves the saved
+credentials, switches and queues unchanged. If the token has expired or
+lacks write access, reconnect with a valid write token for that device.
+
 Turn on **str/LISTEN** in Activity settings or set `starlisten = true`
 under `[scrobble]`. The default is off. The switch must be on when a tagged
 track first qualifies. For a three-minute song, that happens after 90 seconds
@@ -82,8 +89,12 @@ When upgrading from a queue-only build, enabled submissions resume for
 events that match the connected server, account and device. Disable
 `starlisten` before starting the player to keep those events local.
 
-`staramp scrobble status` and `staramp scrobble snapshot` show outstanding
-counts for each provider and the combined total. Use
+Activity settings show each provider's switch and pending count, including
+providers you haven't connected yet. `staramp scrobble status` and
+`staramp scrobble snapshot` show these counts, the combined total and the
+saved str/LISTEN server. Both commands read local state without contacting
+the server. The JSON provider entry includes `server` when a valid HTTPS
+address is saved. Use
 `staramp scrobble logout starlisten` to clear the credentials and disable
 the saved switch. Queued rows stay in the activity database.
 

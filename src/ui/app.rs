@@ -251,6 +251,7 @@ enum Setting {
     AuthLastfm,
     AuthListenbrainz,
     AuthStarlisten,
+    TestStarlisten,
     DiscordPresence,
     Media(media_server::Command),
 }
@@ -866,6 +867,9 @@ fn draw_help_overlay(
 ) {
     guide.render_cell(area, buf, t);
 }
+
+#[cfg(test)]
+mod connection_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1825,6 +1829,11 @@ struct Saving {
     filter_dirty: bool,
 }
 
+enum StarlistenCheck {
+    Connect(crate::activity::starlisten::Credentials),
+    Verified,
+}
+
 enum AuthInput {
     LastfmKey(String),
     LastfmSecret {
@@ -1841,7 +1850,11 @@ enum AuthInput {
         server: String,
         value: String,
     },
-    CheckingStarlisten(std::sync::mpsc::Receiver<Result<crate::activity::starlisten::Credentials>>),
+    CheckingStarlisten(std::sync::mpsc::Receiver<Result<StarlistenCheck>>),
+    StarlistenResult {
+        title: &'static str,
+        message: String,
+    },
 }
 
 impl AuthInput {
@@ -1852,8 +1865,18 @@ impl AuthInput {
             | Self::StarlistenServer(value)
             | Self::StarlistenToken { value, .. }
             | Self::LastfmSecret { value, .. } => Some(value),
-            Self::LastfmApproval { .. } | Self::CheckingStarlisten(_) => None,
+            Self::LastfmApproval { .. }
+            | Self::CheckingStarlisten(_)
+            | Self::StarlistenResult { .. } => None,
         }
+    }
+
+    fn checking(check: impl FnOnce() -> Result<StarlistenCheck> + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(check());
+        });
+        Self::CheckingStarlisten(rx)
     }
 }
 
@@ -2722,8 +2745,12 @@ impl App {
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if k.code == KeyCode::Esc {
-            self.edit.auth = None;
-            self.note("authentication cancelled".into());
+            if !matches!(
+                self.edit.auth.take(),
+                Some(AuthInput::StarlistenResult { .. })
+            ) {
+                self.note("authentication cancelled".into());
+            }
             return true;
         }
         if k.code == KeyCode::Enter {
@@ -2790,14 +2817,12 @@ impl App {
                     }
                 }
                 AuthInput::StarlistenToken { server, value } => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    self.edit.auth = Some(AuthInput::CheckingStarlisten(rx));
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::activity::starlisten::Credentials::check(
-                            &server, &value,
-                        ));
-                    });
+                    self.edit.auth = Some(AuthInput::checking(move || {
+                        crate::activity::starlisten::Credentials::check(&server, &value)
+                            .map(StarlistenCheck::Connect)
+                    }));
                 }
+                AuthInput::StarlistenResult { .. } => self.open_settings(Focus::History),
                 checking @ AuthInput::CheckingStarlisten(_) => self.edit.auth = Some(checking),
                 AuthInput::Listenbrainz(token) => {
                     match crate::activity::authenticate_listenbrainz(token.clone()) {
@@ -2850,13 +2875,18 @@ impl App {
                 Err(_) => Err(anyhow::anyhow!("connection check interrupted")),
             };
             // Cancelling the overlay drops the receiver before any local write.
-            self.edit.auth = None;
-            match checked.and_then(|credentials| credentials.save()) {
-                Ok(()) => {
-                    self.note("str/LISTEN connected · enable submissions in Activity".into())
+            let result = checked.and_then(|check| match check {
+                StarlistenCheck::Connect(credentials) => {
+                    credentials.save()?;
+                    Ok("Connected · submission settings unchanged")
                 }
-                Err(e) => self.note(format!("str/LISTEN: {e}")),
-            }
+                StarlistenCheck::Verified => Ok("Write access verified"),
+            });
+            let (title, message) = match result {
+                Ok(message) => ("connection test", message.into()),
+                Err(e) => ("connection failed", e.to_string()),
+            };
+            self.edit.auth = Some(AuthInput::StarlistenResult { title, message });
             return;
         }
         let pending = match self.edit.auth.as_mut() {
@@ -4521,6 +4551,15 @@ impl App {
             self.save_session(false);
         }
         self.poll_auth();
+        // Switches and queue counts are published asynchronously by the worker.
+        if self
+            .over
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.panel == Focus::History && s.kind == Overlay::Settings)
+        {
+            self.refresh_settings();
+        }
         self.poll_art_outcome();
         self.publish_mpris();
     }
@@ -8691,18 +8730,27 @@ impl App {
                 ),
                 AuthInput::StarlistenServer(value) => (
                     "str/LISTEN",
-                    "enter HTTPS server address · enter next · esc cancel",
+                    "enter HTTPS server address",
                     "enter next · esc cancel",
-                    vec![settings::Row::setting("server", format!("{value}▂"))],
+                    vec![settings::Row::action(format!("{value}▂"))],
                 ),
-                AuthInput::StarlistenToken { value, .. } => (
+                AuthInput::StarlistenToken { server, value } => (
                     "str/LISTEN",
-                    "paste device token · enter test write access · esc cancel",
+                    "paste device token to check write access",
                     "enter test and save · esc cancel",
-                    vec![settings::Row::setting(
-                        "token",
-                        format!("{}▂", "•".repeat(value.chars().count())),
-                    )],
+                    vec![
+                        settings::Row::setting(
+                            "token",
+                            format!("{}▂", "•".repeat(value.chars().count())),
+                        ),
+                        settings::Row::action(server),
+                    ],
+                ),
+                AuthInput::StarlistenResult { title, message } => (
+                    "str/LISTEN",
+                    *title,
+                    "enter Activity settings · esc close",
+                    vec![settings::Row::action(message)],
                 ),
                 AuthInput::CheckingStarlisten(_) => (
                     "str/LISTEN",
@@ -9512,19 +9560,14 @@ impl App {
                 let snap = self.activity.snapshot();
                 let discord = self.discord.snapshot();
                 let mut rows = Vec::new();
-                for status in snap
-                    .providers
-                    .iter()
-                    .filter(|s| s.configured || s.enabled || s.pending > 0)
-                {
+                for status in &snap.providers {
                     let label = status.provider.label();
-                    let value = if status.enabled && !status.configured {
-                        format!("sign in · {} pending", status.pending)
-                    } else if status.pending > 0 {
-                        format!("{} · {} pending", on_off(status.enabled), status.pending)
-                    } else {
-                        on_off(status.enabled).to_string()
-                    };
+                    let auth = if status.configured { "" } else { " · sign in" };
+                    let value = format!(
+                        "{} · {} pending{auth}",
+                        on_off(status.enabled),
+                        status.pending
+                    );
                     rows.push((
                         Row::setting(label, value),
                         Setting::Scrobble(status.provider),
@@ -9556,6 +9599,18 @@ impl App {
                         Setting::AuthListenbrainz,
                     ),
                     (Row::action("connect str/LISTEN…"), Setting::AuthStarlisten),
+                    (
+                        Row::setting(
+                            "test str/LISTEN",
+                            snap.providers
+                                .iter()
+                                .find(|p| p.provider == crate::activity::Provider::Starlisten)
+                                .and_then(|p| p.server.as_deref())
+                                .and_then(|server| server.strip_prefix("https://"))
+                                .unwrap_or("connect first"),
+                        ),
+                        Setting::TestStarlisten,
+                    ),
                 ]);
                 ("listening activity and scrobbling".into(), rows)
             }
@@ -10742,6 +10797,13 @@ impl App {
             Setting::AuthStarlisten => {
                 self.over.settings = None;
                 self.edit.auth = Some(AuthInput::StarlistenServer(String::new()));
+            }
+            Setting::TestStarlisten => {
+                self.over.settings = None;
+                self.edit.auth = Some(AuthInput::checking(|| {
+                    crate::activity::starlisten::test_saved()?;
+                    Ok(StarlistenCheck::Verified)
+                }));
             }
             Setting::AuthListenbrainz => {
                 self.over.settings = None;

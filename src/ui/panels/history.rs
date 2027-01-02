@@ -168,6 +168,7 @@ mod tests {
                     configured: false,
                     pending: 0,
                     username: String::new(),
+                    server: None,
                 },
                 ProviderStatus {
                     provider: Provider::Listenbrainz,
@@ -175,6 +176,7 @@ mod tests {
                     configured: true,
                     pending: 0,
                     username: "listener".into(),
+                    server: None,
                 },
             ],
             ..Snapshot::default()
@@ -191,6 +193,7 @@ mod tests {
                 configured: false,
                 pending: 0,
                 username: String::new(),
+                server: None,
             }],
             ..Snapshot::default()
         };

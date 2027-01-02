@@ -122,12 +122,21 @@ enum ArtCmd {
 enum ScrobbleCmd {
     /// Authenticate a provider and store its credentials locally.
     Auth { provider: activity::Provider },
+    /// Check a saved connection without enabling submissions or updating credentials.
+    #[command(subcommand)]
+    Test(ScrobbleTest),
     /// Show configured providers and queued submissions.
     Status,
     /// Show local listening history and provider delivery state as JSON.
     Snapshot,
     /// Remove a provider's saved credentials and disable it.
     Logout { provider: activity::Provider },
+}
+
+#[derive(Subcommand)]
+enum ScrobbleTest {
+    /// Verify write access for the saved str/LISTEN account and device.
+    Starlisten,
 }
 
 #[derive(Subcommand)]
@@ -527,6 +536,11 @@ fn main() -> Result<()> {
         Some(Command::Art { cmd }) => cmd_art(cmd),
         Some(Command::Scrobble { cmd }) => match cmd {
             ScrobbleCmd::Auth { provider } => activity::auth(provider),
+            ScrobbleCmd::Test(ScrobbleTest::Starlisten) => {
+                activity::starlisten::test_saved()?;
+                println!("str/LISTEN write access verified");
+                Ok(())
+            }
             ScrobbleCmd::Status => activity::print_status(),
             ScrobbleCmd::Snapshot => activity::print_snapshot(),
             ScrobbleCmd::Logout { provider } => activity::logout(provider),

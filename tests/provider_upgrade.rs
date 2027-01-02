@@ -6,7 +6,7 @@ use std::process::Command;
 use rusqlite::Connection;
 use serde_json::Value;
 
-fn scrobble(dir: &Path, args: &[&str]) -> String {
+fn invoke(dir: &Path, args: &[&str]) -> std::process::Output {
     let output = Command::new(env!("CARGO_BIN_EXE_staramp"))
         .env("STARAMP_DIR", dir)
         .env("STARAMP_CONFIG_DIR", dir)
@@ -16,12 +16,50 @@ fn scrobble(dir: &Path, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
-    assert!(output.status.success());
     for stream in [&output.stdout, &output.stderr] {
         let text = String::from_utf8_lossy(stream);
         assert!(!text.contains("private-") && !text.contains(&"a".repeat(64)));
     }
+    output
+}
+
+fn scrobble(dir: &Path, args: &[&str]) -> String {
+    let output = invoke(dir, args);
+    assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn starlisten_new_install_and_invalid_saved_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let private = root.join("credentials.toml");
+    let status = scrobble(root, &["status"]);
+    for name in ["Last.fm", "ListenBrainz", "str/LISTEN"] {
+        let line = status.lines().find(|line| line.starts_with(name)).unwrap();
+        assert!(
+            line.contains("disabled")
+                && line.contains("not authenticated")
+                && line.contains("0 pending")
+        );
+    }
+    let test = || {
+        let output = invoke(root, &["test", "starlisten"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("connect str/LISTEN first"));
+    };
+    test();
+    assert!(!private.exists());
+    let invalid = format!(
+        "[starlisten]\nserver='https://private-token@listen.example.invalid'\ntoken='{}'\nowner_id='{}'\ndevice_id='{}'\n",
+        "a".repeat(64), uuid::Uuid::new_v4(), uuid::Uuid::new_v4()
+    );
+    fs::write(&private, &invalid).unwrap();
+    test();
+    assert!(!scrobble(root, &["status"]).contains("example.invalid"));
+    let snapshot: Value = serde_json::from_str(&scrobble(root, &["snapshot"])).unwrap();
+    assert!(snapshot["providers"][2].get("server").is_none());
+    assert_eq!(fs::read_to_string(&private).unwrap(), invalid);
 }
 
 #[test]
@@ -120,7 +158,7 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
         uuid::Uuid::new_v4(),
         uuid::Uuid::new_v4()
     );
-    fs::write(&private, connected).unwrap();
+    fs::write(&private, &connected).unwrap();
     fs::write(&config, format!("{flags}starlisten = true\n")).unwrap();
     let db = Connection::open(&copy).unwrap();
     // Recreate a v3 queue on the isolated copy. An earlier delivery has
@@ -133,8 +171,17 @@ fn upgrades_a_copy_without_changing_accounts_or_delivery_state() {
     .unwrap();
     let snapshot: Value = serde_json::from_str(&scrobble(root, &["snapshot"])).unwrap();
     assert_eq!(snapshot["providers"][2]["authenticated"], true);
+    assert_eq!(
+        snapshot["providers"][2]["server"],
+        "https://listen.example.invalid"
+    );
     assert_eq!(snapshot["providers"][2]["enabled"], true);
     assert_eq!(snapshot["providers"][2]["pending"], 1);
+    let status = scrobble(root, &["status"]);
+    assert!(status.lines().any(|line| line.starts_with("str/LISTEN")
+        && line.contains("https://listen.example.invalid")
+        && line.contains("1 pending")));
+    assert_eq!(fs::read_to_string(&private).unwrap(), connected);
     scrobble(root, &["logout", "starlisten"]);
     let after: Value = serde_json::from_str(&scrobble(root, &["snapshot"])).unwrap();
     assert_eq!(after["providers"][2]["authenticated"], false);

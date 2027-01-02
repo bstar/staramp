@@ -576,6 +576,10 @@ impl Store {
                     enabled: enabled.enabled(provider),
                     configured: creds.authenticated(&self.conn, provider)?,
                     username: creds.username(provider).to_string(),
+                    server: match provider {
+                        Provider::Starlisten => creds.starlisten.server(),
+                        _ => None,
+                    },
                     pending: 0,
                 })
             })
@@ -655,6 +659,7 @@ pub struct ProviderStatus {
     pub enabled: bool,
     pub configured: bool,
     pub username: String,
+    pub server: Option<String>,
     pub pending: i64,
 }
 
@@ -1559,7 +1564,9 @@ pub fn print_status() -> Result<()> {
             } else {
                 "not authenticated"
             },
-            if who.is_empty() {
+            if let Some(server) = status.server {
+                format!(" at {server}")
+            } else if who.is_empty() {
                 String::new()
             } else {
                 format!(" as {who}")
@@ -1579,13 +1586,17 @@ pub fn print_snapshot() -> Result<()> {
     let providers: Vec<_> = statuses
         .into_iter()
         .map(|s| {
-            serde_json::json!({
+            let mut provider = serde_json::json!({
                 "name": s.provider.label(),
                 "enabled": s.enabled,
                 "authenticated": s.configured,
                 "username": s.username,
                 "pending": s.pending,
-            })
+            });
+            if let Some(server) = s.server {
+                provider["server"] = server.into();
+            }
+            provider
         })
         .collect();
     let recent: Vec<_> = store

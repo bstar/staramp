@@ -4829,6 +4829,7 @@ impl App {
                         configured: true,
                         enabled: true,
                         username: "fixture".into(),
+                        server: None,
                         pending: 0,
                     },
                     ProviderStatus {
@@ -4836,6 +4837,7 @@ impl App {
                         configured: true,
                         enabled: false,
                         username: "fixture".into(),
+                        server: None,
                         pending: 0,
                     },
                 ],

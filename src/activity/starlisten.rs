@@ -220,6 +220,11 @@ pub fn origin(input: &str) -> Result<String> {
 }
 
 impl Credentials {
+    pub(super) fn server(&self) -> Option<String> {
+        // Never display the raw contents of a hand-edited credentials file.
+        origin(&self.server).ok()
+    }
+
     pub(super) fn public_tag(&self, tag: &str) -> bool {
         wire::public_tag(tag, &self.token)
     }
@@ -228,7 +233,7 @@ impl Credentials {
         valid_token(&self.token)
             && valid_id(&self.owner_id)
             && valid_id(&self.device_id)
-            && origin(&self.server).is_ok()
+            && self.server().is_some()
     }
 
     pub fn check(server: &str, token: &str) -> Result<Self> {
@@ -280,6 +285,22 @@ impl Credentials {
         credentials.starlisten = self;
         credentials.save()
     }
+
+    fn verify_identity(&self, checked: &Self) -> Result<()> {
+        ensure!(
+            self.owner_id == checked.owner_id && self.device_id == checked.device_id,
+            "account or device changed, reconnect str/LISTEN"
+        );
+        Ok(())
+    }
+}
+
+/// Probe write access without replacing credentials or changing delivery state.
+pub fn test_saved() -> Result<()> {
+    let saved = super::Credentials::load()?.starlisten;
+    ensure!(saved.configured(), "connect str/LISTEN first");
+    let checked = Credentials::check(&saved.server, &saved.token)?;
+    saved.verify_identity(&checked)
 }
 
 fn agent(server: &str) -> Result<ureq::Agent> {
@@ -423,7 +444,16 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
-            for status in [200, 401, 403] {
+            let owner = Uuid::new_v4();
+            let device = Uuid::new_v4();
+            for (status, owner_id, device_id) in [
+                (200, owner, device),
+                (200, owner, device),
+                (200, Uuid::new_v4(), device),
+                (200, owner, Uuid::new_v4()),
+                (401, owner, device),
+                (403, owner, device),
+            ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 let headers: Vec<_> = BufReader::new(&socket)
                     .lines()
@@ -439,7 +469,8 @@ mod tests {
                     1
                 );
                 assert!(headers.contains(&format!("authorization: bearer {}", "a".repeat(64))));
-                let body = serde_json::json!({"owner_id":Uuid::new_v4().to_string(), "device_id":Uuid::new_v4().to_string()}).to_string();
+                let body =
+                    serde_json::json!({"owner_id":owner_id, "device_id":device_id}).to_string();
                 write!(socket,"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
@@ -451,8 +482,17 @@ mod tests {
         let check = || Credentials::request(&local, server.clone(), &"a".repeat(64));
         let device = check().unwrap();
         assert!(valid_id(&device.device_id) && valid_id(&device.owner_id));
-        assert!(check().is_err());
-        assert!(check().is_err());
+        device.verify_identity(&check().unwrap()).unwrap();
+        assert!(device.verify_identity(&check().unwrap()).is_err());
+        assert!(device.verify_identity(&check().unwrap()).is_err());
+        assert_eq!(
+            check().err().unwrap().to_string(),
+            "invalid or revoked device token"
+        );
+        assert_eq!(
+            check().err().unwrap().to_string(),
+            "device token lacks write access"
+        );
         worker.join().unwrap();
     }
 }

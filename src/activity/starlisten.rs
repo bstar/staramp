@@ -238,7 +238,11 @@ impl Credentials {
             valid_token(token),
             "expected a 64-digit hexadecimal device token"
         );
-        Self::request(&agent(), server, token)
+        Self::request(&agent(&server)?, server, token)
+    }
+
+    pub(super) fn delivery_agent(&self) -> Result<ureq::Agent> {
+        agent(&self.server)
     }
 
     pub(super) fn request(agent: &ureq::Agent, server: String, token: &str) -> Result<Self> {
@@ -278,12 +282,39 @@ impl Credentials {
     }
 }
 
-pub(super) fn agent() -> ureq::Agent {
-    starcore::net::builder(concat!("staramp/", env!("CARGO_PKG_VERSION")))
+fn agent(server: &str) -> Result<ureq::Agent> {
+    let ca = std::env::var_os("STARAMP_LISTEN_LOCAL_CA");
+    agent_with_ca(server, ca.as_deref().map(std::path::Path::new))
+}
+
+fn agent_with_ca(server: &str, ca: Option<&std::path::Path>) -> Result<ureq::Agent> {
+    use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+    let mut builder = starcore::net::builder(concat!("staramp/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
-        .max_redirects(0)
-        .build()
-        .into()
+        .max_redirects(0);
+    // The local test service has its own private CA. Never trust it for a
+    // DNS name, even one that currently resolves to a loopback address.
+    if let Some(path) = ca {
+        let url = url::Url::parse(server)?;
+        let loopback = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        if url.scheme() == "https" && loopback {
+            let pem = std::fs::read(path)
+                .map_err(|_| anyhow::anyhow!("cannot read the local str/LISTEN CA"))?;
+            let cert = Certificate::from_pem(&pem)
+                .map_err(|_| anyhow::anyhow!("invalid local str/LISTEN CA"))?;
+            builder = builder.proxy(None).tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::from([cert]))
+                    .build(),
+            );
+        }
+    }
+    Ok(builder.build().into())
 }
 
 #[cfg(test)]
@@ -343,9 +374,33 @@ mod tests {
     }
 
     #[test]
+    fn local_ca_is_opt_in_and_only_for_loopback_ip_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.pem");
+        for server in ["https://127.0.0.1:18443", "https://[::1]:18443"] {
+            assert!(agent_with_ca(server, None).is_ok());
+            assert!(agent_with_ca(server, Some(&missing)).is_err());
+        }
+        for server in [
+            "https://127.0.0.1.example.invalid",
+            "https://localhost",
+            "https://192.0.2.1",
+            "https://[2001:db8::1]",
+            "http://127.0.0.1",
+        ] {
+            let agent = agent_with_ca(server, Some(&missing)).unwrap();
+            assert!(matches!(
+                agent.config().tls_config().root_certs(),
+                ureq::tls::RootCerts::WebPki
+            ));
+        }
+    }
+
+    #[test]
     fn accepts_only_a_server_origin_and_never_redirects_credentials() {
-        assert!(agent().config().https_only());
-        assert_eq!(agent().config().max_redirects(), 0);
+        let agent = agent("https://example.invalid").unwrap();
+        assert!(agent.config().https_only());
+        assert_eq!(agent.config().max_redirects(), 0);
         for invalid in [
             "http://example.invalid",
             "https://user@example.invalid",

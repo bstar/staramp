@@ -186,7 +186,13 @@ pub(super) enum Job {
 
 pub(super) fn submit(p: Provider, credentials: &Credentials, job: Job) -> Reply {
     match job {
-        Job::Starlisten(request) => credentials.starlisten.send(&starlisten::agent(), request),
+        Job::Starlisten(request) => {
+            let agent = credentials
+                .starlisten
+                .delivery_agent()
+                .map_err(|_| Failure::Temporary(None))?;
+            credentials.starlisten.send(&agent, request)
+        }
         Job::Legacy(batch) => match p {
             Provider::Lastfm => lastfm_scrobble_batch(&batch, &credentials.lastfm),
             Provider::Listenbrainz => {
